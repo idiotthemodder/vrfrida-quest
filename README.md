@@ -16,7 +16,10 @@
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest/download/vrfrida.apk">⬇ Download vrfrida.apk</a></b>
+  <b><a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest/download/vrfrida.apk">Download vrfrida.apk</a></b>
+  &nbsp;·&nbsp; <a href="#what-you-can-do-with-it">Examples</a>
+  &nbsp;·&nbsp; <a href="#the-in-game-menu">Menu</a>
+  &nbsp;·&nbsp; <a href="#plugins">Plugins</a>
   &nbsp;·&nbsp; <a href="#features">Features</a>
   &nbsp;·&nbsp; <a href="#customize">Customize</a>
   &nbsp;·&nbsp; <a href="#no-root-mode-frida-gadget">No-root mode</a>
@@ -51,20 +54,131 @@ Frida Gadget into the game itself (see [below](#no-root-mode-frida-gadget)).
   </tr>
 </table>
 
+## What you can do with it
+
+A few things people actually use it for:
+
+- **Mod a game without a PC.** Open vrfrida, tap a game, hit **Launch + inject**. The game starts, and the menu shows up
+  in front of you once it's loaded (the delay is per game, e.g. 25 s for games with long loading screens).
+- **Make a heavy game run better.** The **Performance** plugin works in any Unity game: half-res textures, no shadows,
+  a lower render scale, an FPS cap, fixed foveation and CPU / GPU level, and it frees memory on every scene change.
+  Turning it off puts everything back.
+- **Movement mods.** Fly, speed boost, super jump, teleport gun, noclip, long arms and hand platforms, all from the
+  **Mods** tab, each with its own button mapping.
+- **Soundboard in voice chat.** Drop audio files into `/sdcard/vrfrida/sounds/` and play them into the mic from the
+  **Mic** tab, in party chat and in every game's voice chat.
+- **Get plugins without touching files.** Install from the **Store** tab. Official plugins update by themselves.
+- **Tune the headset.** 120 Hz, a CPU / GPU boost, higher render resolution or Wi-Fi ADB from the **Tools** tab.
+- **Share your look.** **Copy style code** gives you a `vrstyle:` string, and anyone can paste it to get the same theme,
+  layout, cursor and sounds.
+- **Debug a crash.** The **Info** tab collects tombstones and the crash buffer. The menu keeps the last run's console in
+  `imgui_plugins/run.log` (and the one before as `run.prev.log`), so a crashed run's log is still there after a relaunch.
+
+## The in-game menu
+
+The menu (`UniversalMenu.ts`) is what you get inside the game. It's drawn with the game's own Unity UI, so it works in
+any IL2CPP Unity game, and it's the same menu whether you inject from the app, the PC tool or a no-root patched apk.
+
+<p align="center"><img src="art/menu/mods.png" alt="Mods tab" width="90%"></p>
+<p align="center"><sub><b>Mods</b>: built-in mods in collapsible sections. Every row has a short description, and the search button jumps straight to any setting.</sub></p>
+
+<p align="center"><img src="art/menu/themes.png" alt="Four menu themes" width="100%"></p>
+<p align="center"><sub>Synthwave, CRT Terminal, M3 Violet and Sakura. There are 40+ themes, including Material You ones that pick their colors from the game or a picture.</sub></p>
+
+<table>
+  <tr>
+    <td width="33%"><img src="art/menu/look.png" alt="Look settings"><p align="center"><sub><b>Look</b>: theme, background, pattern, font, size</sub></p></td>
+    <td width="33%"><img src="art/menu/hud.png" alt="HUD settings"><p align="center"><sub><b>HUD</b>: an on-screen list of active mods, plus notifications</sub></p></td>
+    <td width="33%"><img src="art/menu/controls.png" alt="Controls settings"><p align="center"><sub><b>Controls</b>: open button or wrist gesture, laser pointer, close button</sub></p></td>
+  </tr>
+</table>
+
+Other things the menu does:
+
+- **Wrist menu** or a menu docked in front of your face, with a laser pointer and an on-screen keyboard
+- **Edit mode** (pencil button): move, hide and reorder rows
+- **Saves**: settings are saved per game automatically. **Copy Look Code** / **Paste Look Code** share a menu look as text
+- **System page**: questfetch, neofetch for the headset
+- **Chat tab**: end-to-end encrypted chat between menu users
+- **Crash guard**: if a mod crashes the game, the next launch starts with it turned off and tells you which one it was
+
+These screenshots come from `preview/menu_preview.py`, which runs the real menu code on a desktop with a fake Unity, so
+they match what you see in the headset (minus the game behind it).
+
+## Plugins
+
+Plugins are plain `.js` files in `/sdcard/vrfrida/plugins/`. The `// game:` line at the top says which games get them
+(`*` = every game). Each one shows up as its own section in the menu's **Plugins** tab, with an on / off switch.
+
+Official plugins in the store right now:
+
+| Plugin | Game | What it adds |
+|---|---|---|
+| Performance | any Unity game | low-memory mode, FPS cap, refresh rate, foveation, CPU / GPU level, RAM / FPS readout |
+| Gorilla Tag, Gorilla Tag Copies, GT Horror | Gorilla Tag and its fan copies | movement, cosmetics, room tools, per-copy fixes |
+| Animal Rails (+ Identity, Nametags) | Animal Rails | game mods, name and identity tools, nametags over players |
+| Murder Mystery | Murder Mystery | round info and game mods |
+| Buddy Beatdown, Big Scary, Gandalf's Nextbots, Scary Baboon, Stuff, Monkeys Place, Animal Rivals | each game | game-specific mod sets |
+
+Community plugins are uploads from other people. They're checked by hand before they're listed, but that isn't a
+security review, so the app shows a scan and the code before every install. See the
+[store repo](https://github.com/idiotthemodder/universalmenu-store) for details.
+
+### Writing one
+
+A plugin lists its settings with `props()`, and the menu builds the rows for it (toggles, sliders, dropdowns,
+buttons). It saves them per game, and they show up in search. A small working example:
+
+```js
+// game: *
+// slow motion for any Unity game
+
+var p = props([
+    { type: "bool",  key: "on",    label: "Slow Motion", default: false },
+    { type: "float", key: "speed", label: "Game Speed", min: 0.1, max: 1, default: 0.5, decimals: 2 },
+    { type: "button", label: "Normal Speed", onClick: function () { p.on = false; notify("back to normal"); } },
+]);
+
+var Time = Il2Cpp.domain.assembly("UnityEngine.CoreModule").image.class("UnityEngine.Time");
+var original = Time.method("get_timeScale").invoke();
+
+onFrame(function () {
+    // runs every frame on Unity's main thread
+    Time.method("set_timeScale").invoke(p.on ? p.speed : original);
+});
+
+onDisable(function () {
+    Time.method("set_timeScale").invoke(original);   // put the game back when the plugin is switched off
+});
+```
+
+What a plugin gets:
+
+- `props(defs)`: settings rows. Types are `bool`, `int`, `float`, `select`, `button` and `label`. Read the values as `p.<key>`.
+- `onFrame(fn)`: runs every frame on the main thread.
+- `onDisable(fn)`: runs when the plugin is switched off. Timers stop and hooks are removed automatically.
+- `tab(fn)`: draw your own rows with `ui.*` under the generated ones.
+- `log(msg)` and `notify(msg)`: write to the plugin's log, or show a toast in the headset.
+- `Il2Cpp`: [frida-il2cpp-bridge](https://github.com/vfsfitvnm/frida-il2cpp-bridge), patched for the game. `Interceptor` and timers are there too.
+- `plugin.gun`: the shared aim gun (looks are set in Settings > Gun).
+
+**Plugins > Hot Reload (dev)** reloads a plugin as soon as you save it. If the plugins folder is empty, the menu writes
+`example_plugin.js` there, a fuller template that uses every row type.
+
 ## Features
 
 | Tab | What it does |
 |---|---|
-| 🎮 **Games** | Every installed game, found automatically. Pick one, set the delay, **Launch + inject** / **Inject now** / **Unload**. No-root: **Patch + install**. |
-| 🧩 **Plugins** | Turn plugins on / off per game. The `// game:` line decides which ones each game gets, same rules as `vrfrida.py`. |
-| 🛒 **Store** | Plugin store from the public store repo. Official plugins update themselves. Community plugins show a warning before every install and update. You can also upload plugins for review. |
-| 🎨 **Menu Look** | Edits the selected game's `imgui_plugins/settings.json`: theme, size, background, pattern, laser, pointer, sounds, saving. Live preview using the menu's own colors and textures. |
-| 📜 **Log** | Injector + menu console for the game. **Updates** lives here (self-update from GitHub Releases). |
-| ℹ️ **Info** | *questfetch* (neofetch for the headset), a copyable debug report, and crash reports (tombstones, crash buffer, the patched game's own log). |
-| 🐞 **Logcat** | Every line the game writes (Unity, Normcore, its own Java code), saved to `logs/<pkg>-logcat.txt`. |
-| 🎙️ **Mic** | System-wide soundboard (root): plays sounds into the mic for party chat and every game's voice chat. |
-| 🛠️ **Tools** | Root toolbox, [details below](#tools-root). |
-| ✨ **Customize** | How the app itself looks, sounds and feels, [details below](#customize). |
+| **Games** | Every installed game, found automatically. Pick one, set the delay, **Launch + inject** / **Inject now** / **Unload**. No-root: **Patch + install**. |
+| **Plugins** | Turn plugins on / off per game. The `// game:` line decides which ones each game gets, same rules as `vrfrida.py`. |
+| **Store** | Plugin store from the public store repo. Official plugins update themselves. Community plugins show a warning before every install and update. You can also upload plugins for review. |
+| **Menu Look** | Edits the selected game's `imgui_plugins/settings.json`: theme, size, background, pattern, laser, pointer, sounds, saving. Live preview using the menu's own colors and textures. |
+| **Log** | Injector + menu console for the game. **Updates** lives here (self-update from GitHub Releases). |
+| **Info** | *questfetch* (neofetch for the headset), a copyable debug report, and crash reports (tombstones, crash buffer, the patched game's own log). |
+| **Logcat** | Every line the game writes (Unity, Normcore, its own Java code), saved to `logs/<pkg>-logcat.txt`. |
+| **Mic** | System-wide soundboard (root): plays sounds into the mic for party chat and every game's voice chat. |
+| **Tools** | Root toolbox, [details below](#tools-root). |
+| **Customize** | How the app itself looks, sounds and feels, [details below](#customize). |
 
 ### Auth spoof
 Spoofs root in `com.oculus.appsafety` (same hooks as `~/thing.sh`) so games that check device integrity at startup
