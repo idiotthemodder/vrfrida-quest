@@ -372,6 +372,12 @@ final class Core {
                 "pid=$(pidof " + pkg + " | cut -d' ' -f1)\n" +
                 "if [ -z \"$pid\" ]; then echo '[vrfrida] the game never started' >> \"$LOG\"; exit 1; fi\n" +
                 "echo \"[vrfrida] game pid $pid, injecting in " + delay + "s\" >> \"$LOG\"\n" +
+                // appsafety serves exactly one good attestation token per process life, then goes stale
+                // ("event is not an AnalyticsEvent"); it is long-lived, so a 2nd+ launch reuses a used-up one
+                // and ShiftShack-style logins fail. Kill it here so this launch's attestation forces a fresh
+                // respawn that the appsafety watcher re-spoofs; the game's 15s auth retry then gets a clean token.
+                "for ap in $(pidof " + APPSAFETY + " 2>/dev/null); do kill -9 $ap 2>/dev/null; done\n" +
+                "echo \"[vrfrida] recycled " + APPSAFETY + " for a fresh attestation\" >> \"$LOG\"\n" +
                 "sleep " + delay + "\n" +
                 "if ! kill -0 $pid 2>/dev/null; then echo '[vrfrida] the game closed before the delay ran out' >> \"$LOG\"; exit 1; fi\n" +
                 "echo \"[vrfrida] $(date '+%H:%M:%S') frida-inject -p $pid -R " + (v8 ? "v8" : "qjs") + "\" >> \"$LOG\"\n" +
