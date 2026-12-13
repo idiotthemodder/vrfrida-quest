@@ -290,6 +290,15 @@ final class Core {
         StringBuilder sb = new StringBuilder(b.length() + menu.length() + 1024);
         sb.append("// built by the vrfrida quest app for ").append(pkg).append('\n');
         sb.append("Script.evaluate(\"/frida-il2cpp-bridge.js\", "); Files.jsonQuote(b, sb); sb.append(");\n");
+        // per-game il2cpp-side patch: bridges/<pkg>/il2cpp_patch.js, when present, runs AFTER the bridge
+        // (so Il2Cpp exists) but BEFORE the menu, so its hooks are in before the menu adds its own and before
+        // any anti-tamper heartbeat runs (e.g. Monk Rot's ShiftAuth scanhooks/traced/needlecount self-report).
+        File il2cppPatch = new File(Bridge.dir(pkg), "il2cpp_patch.js");
+        if (il2cppPatch.isFile()) {
+            String p = new String(Files.read(il2cppPatch), StandardCharsets.UTF_8);
+            sb.append("Script.evaluate(\"/il2cpp_patch.js\", "); Files.jsonQuote(p, sb); sb.append(");\n");
+            log.log("il2cpp patch: " + il2cppPatch.getName());
+        }
         sb.append("Script.evaluate(\"/UniversalMenu.js\", "); Files.jsonQuote(menu, sb); sb.append(");\n");
         File out = new File(Paths.AGENTS, pkg + ".js");
         Files.write(out, sb.toString().getBytes(StandardCharsets.UTF_8));
