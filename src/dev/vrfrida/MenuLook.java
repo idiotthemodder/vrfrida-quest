@@ -27,6 +27,7 @@ final class MenuLook {
     final List<Theme> themes = new ArrayList<>();
     final Map<String, String> aliases = new HashMap<>();
     JSONObject meta, defaults;
+    JSONArray gunDefs;   // the menu's GUN_DEFS: [key, section, label, default, options | min, max, decimals]
     String[] bgNames, patColorNames, cursorShapes, cursorColors, clickStyles;
     final Map<String, Bitmap> bitmaps = new HashMap<>();
     final Context ctx;
@@ -56,6 +57,8 @@ final class MenuLook {
             cursorShapes = strings(meta.getJSONArray("CURSOR_SHAPES"));
             cursorColors = strings(meta.getJSONArray("CURSOR_COLORS"));
             clickStyles = strings(meta.getJSONArray("CLICK_STYLES"));
+            gunDefs = meta.optJSONArray("GUN_DEFS");
+            if (gunDefs == null) gunDefs = new JSONArray();
         } catch (Exception e) {
             throw new RuntimeException("menu assets missing from the apk (gen_menu_assets.py): " + e);
         }

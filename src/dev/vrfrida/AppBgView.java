@@ -21,21 +21,32 @@ final class AppBgView extends View {
     boolean animate = true;
     int surface, primary, secondary, tertiary;
     float px = -1, py = -1;               // pointer, the particles lean towards it a little
+    boolean follow = true;                // the whole background leans (parallax) toward the pointer
+    float sx = 0.5f, sy = 0.5f;           // smoothed pointer, 0..1
+    int light;                            // light mode: aurora blends multiply-ish (no screen glow on white)
+    android.graphics.Bitmap small;
+    final Canvas smallC = new Canvas();
 
     final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     final Path path = new Path();
     final long t0 = System.currentTimeMillis();
     final float[][] dots = new float[70][5];
+    final float[][] stars = new float[150][4];
 
     AppBgView(Context c) {
         super(c);
         Random r = new Random(7);
         for (float[] d : dots) { d[0] = r.nextFloat(); d[1] = r.nextFloat(); d[2] = 0.3f + r.nextFloat(); d[3] = r.nextFloat() * 6.28f; d[4] = r.nextFloat(); }
+        for (float[] d : stars) { d[0] = r.nextFloat(); d[1] = r.nextFloat(); d[2] = r.nextFloat(); d[3] = r.nextFloat() * 6.28f; }
     }
 
-    void set(String kind, float strength, float speed, boolean animate, int surface, int primary, int secondary, int tertiary) {
+    int onSurface, primaryContainer;
+
+    void set(String kind, float strength, float speed, boolean animate, int surface, int primary, int secondary, int tertiary, int onSurface, int primaryContainer, boolean follow) {
         this.kind = kind; this.strength = strength; this.speed = speed; this.animate = animate;
         this.surface = surface; this.primary = primary; this.secondary = secondary; this.tertiary = tertiary;
+        this.onSurface = onSurface; this.primaryContainer = primaryContainer; this.follow = follow;
+        light = M3.luminance(surface) > 0.4 ? 1 : 0;
         invalidate();
     }
 
@@ -43,13 +54,82 @@ final class AppBgView extends View {
 
     @Override protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight();
+        float t = animate ? (System.currentTimeMillis() - t0) / 1000f * speed : 12f;
+        float tx = follow && px >= 0 ? px / Math.max(1, w) : 0.5f, ty = follow && py >= 0 ? py / Math.max(1, h) : 0.5f;
+        sx += (tx - sx) * 0.06f; sy += (ty - sy) * 0.06f;
+        boolean leaning = Math.abs(tx - sx) > 0.002f || Math.abs(ty - sy) > 0.002f;
+        float d = getResources().getDisplayMetrics().density, ox = (sx - 0.5f) * 60 * d, oy = (sy - 0.5f) * 60 * d;
+        scene(c, w, h, t, ox, oy);
+        // Liquid Glass: the same frame at 1/8 .. 1/24 size; panels scale their part of it back up (= blur)
+        if (Glass.on && w > 0 && h > 0) {
+            int k = Glass.scale(), bw = Math.max(1, Math.round(w / k)), bh = Math.max(1, Math.round(h / k));
+            if (small == null || small.getWidth() != bw || small.getHeight() != bh) small = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+            smallC.setBitmap(small);
+            smallC.save();
+            smallC.scale(bw / w, bh / h);
+            scene(smallC, w, h, t, ox, oy);
+            smallC.restore();
+            smallC.setBitmap(null);
+            Glass.backdrop = small;
+            Glass.bgW = (int) w;
+            getLocationInWindow(Glass.bgLoc);
+            Glass.frame();
+        }
+        boolean moving = animate && !kind.equals("off") && !kind.equals("menu");
+        if ((moving || leaning) && isShown()) postInvalidateDelayed(33);
+    }
+
+    void scene(Canvas c, float w, float h, float t, float ox, float oy) {
         c.drawColor(surface);
         if (kind.equals("off") || kind.equals("menu") || w <= 0) return;
-        float t = animate ? (System.currentTimeMillis() - t0) / 1000f * speed : 12f;
         float s = strength;
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
+        float d = getResources().getDisplayMetrics().density;
         switch (kind) {
+            case "ribbons": {     // aurora curtains in the scheme colors, with stars drifting up behind
+                drawStars(c, w, h, t, ox, oy, 0.45f * s, d);
+                int[] cols = {primary, tertiary, secondary};
+                for (int i = 0; i < 3; i++) {
+                    path.reset();
+                    float y0 = h * (0.25f + i * 0.18f) + oy;
+                    path.moveTo(0, h);
+                    for (int x = 0; x <= 60; x++) {
+                        float fx = x / 60f * w;
+                        path.lineTo(fx + ox, y0 + (float) Math.sin(fx * 0.004 / d * 1.5 + t * (0.3 + i * 0.1) + i * 2) * 90 * d * 0.7f + (float) Math.sin(fx * 0.011 / d * 1.5 - t * 0.5) * 30 * d * 0.7f);
+                    }
+                    path.lineTo(w, h);
+                    path.close();
+                    p.setShader(new LinearGradient(0, y0 - 120 * d, 0, y0 + 260 * d, new int[]{alpha(cols[i], 0), alpha(cols[i], 0.28f * s), alpha(cols[i], 0)},
+                            new float[]{0, 0.3f, 1}, Shader.TileMode.CLAMP));
+                    c.drawPath(path, p);
+                }
+                break;
+            }
+            case "stars": drawStars(c, w, h, t, ox, oy, 0.9f * s, d); break;
+            case "spiral": {      // the menu's Spiral Rings feel: rings breathing out of a point
+                float cx = w * 0.6f + ox * 2, cy = h * 0.5f + oy * 2, step = 44 * d, max = 26 * step;
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(10 * d);
+                for (int i = 1; i < 26; i++) {
+                    float r = (i * step + t * 40 * d) % max;
+                    p.setColor(alpha(primary, 0.16f * s * (1 - r / max)));
+                    c.drawCircle(cx, cy, r, p);
+                }
+                p.setStyle(Paint.Style.FILL);
+                break;
+            }
+            case "blobs": {       // big soft blobs drifting around (lava lamp)
+                int[] cols = {primary, tertiary, primaryContainer, secondary};
+                float m = Math.min(w, h);
+                for (int i = 0; i < 4; i++) {
+                    float cx = w * (0.5f + 0.35f * (float) Math.sin(t * 0.21 + i * 1.7)) + ox * 3, cy = h * (0.5f + 0.3f * (float) Math.cos(t * 0.17 + i * 2.3)) + oy * 3;
+                    float r = m * (0.18f + 0.05f * (float) Math.sin(t * 0.5 + i)) * 1.8f;
+                    p.setShader(new RadialGradient(cx, cy, r, new int[]{alpha(cols[i], 0.42f * s), alpha(cols[i], 0.25f * s), alpha(cols[i], 0)}, new float[]{0, 0.45f, 1}, Shader.TileMode.CLAMP));
+                    c.drawCircle(cx, cy, r, p);
+                }
+                break;
+            }
             case "aurora": {
                 int[] cols = {primary, tertiary, secondary, primary};
                 for (int i = 0; i < 4; i++) {
@@ -62,7 +142,6 @@ final class AppBgView extends View {
                 break;
             }
             case "particles": {
-                float d = getResources().getDisplayMetrics().density;
                 for (float[] o : dots) {
                     float x = (o[0] + t * 0.012f * o[2]) % 1f, y = (o[1] - t * 0.02f * o[2] + 10) % 1f;
                     x = x * w + (float) Math.sin(t * 0.6 + o[3]) * 12 * d;
@@ -127,7 +206,19 @@ final class AppBgView extends View {
             }
         }
         p.setShader(null);
-        if (animate && isShown()) postInvalidateDelayed(33);
+    }
+
+    /** twinkling stars drifting upward, nearer ones faster, bigger and more parallax */
+    void drawStars(Canvas c, float w, float h, float t, float ox, float oy, float a, float d) {
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        for (float[] o : stars) {
+            float z = o[2], y = ((o[1] - t * (0.006f + z * 0.02f)) % 1f + 1f) % 1f;
+            float x = o[0] * w + ox * z, yy = y * h + oy * z;
+            float tw = 0.35f + 0.65f * (0.5f + 0.5f * (float) Math.sin(t * 2 + o[3]));
+            p.setColor(alpha(z > 0.8f ? primary : onSurface, a * tw));
+            c.drawCircle(x, yy, (0.6f + z * 1.6f) * d, p);
+        }
     }
 
     @Override protected void onVisibilityChanged(View v, int vis) { super.onVisibilityChanged(v, vis); if (vis == VISIBLE) invalidate(); }

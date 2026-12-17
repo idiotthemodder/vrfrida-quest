@@ -37,7 +37,7 @@ final class Updater {
     static final String ACTION_RESULT = "dev.vrfrida.SELF_UPDATE_RESULT";
 
     static final class Release {
-        int version; String tag, apkUrl, menuUrl, notes; long apkSize, published;
+        int version; String tag, apkUrl, menuUrl, notes; long apkSize, published; boolean prerelease;
     }
 
     final Activity act;
@@ -77,24 +77,47 @@ final class Updater {
             if (code != 200) { log.log("GitHub answered " + code + " for " + repo + (code == 403 ? " (rate limited, try again in an hour)" : "")); return null; }
             JSONObject o;
             try (InputStream in = c.getInputStream()) { o = new JSONObject(new String(Files.readAll(in), "UTF-8")); }
-            Release r = new Release();
-            r.tag = o.optString("tag_name", "");
-            String digits = r.tag.replaceAll("[^0-9]", "");
-            r.version = digits.isEmpty() ? 0 : Integer.parseInt(digits.length() > 9 ? digits.substring(0, 9) : digits);
-            r.notes = o.optString("body", "").trim();
-            r.published = parseTime(o.optString("published_at", ""));
-            JSONArray as = o.optJSONArray("assets");
-            if (as != null) for (int i = 0; i < as.length(); i++) {
-                JSONObject a = as.getJSONObject(i);
-                String n = a.optString("name");
-                if (n.equals("vrfrida.apk")) { r.apkUrl = a.optString("browser_download_url"); r.apkSize = a.optLong("size"); }
-                else if (n.equals("menu.js")) r.menuUrl = a.optString("browser_download_url");
-            }
-            return r;
+            return parse(o);
         } catch (Exception e) {
             log.log("update check failed: " + e.getMessage());
             return null;
         }
+    }
+
+    /** background thread: the newest releases (drafts left out), for the release notes list. null = error (logged) */
+    java.util.List<Release> history(String repo, int n) {
+        if (!validRepo(repo)) return null;
+        try {
+            HttpURLConnection c = open("https://api.github.com/repos/" + repo + "/releases?per_page=" + n);
+            int code = c.getResponseCode();
+            if (code != 200) { log.log("GitHub answered " + code + " for the release list of " + repo + (code == 403 ? " (rate limited, try again in an hour)" : "")); return null; }
+            JSONArray a;
+            try (InputStream in = c.getInputStream()) { a = new JSONArray(new String(Files.readAll(in), "UTF-8")); }
+            java.util.List<Release> out = new java.util.ArrayList<>();
+            for (int i = 0; i < a.length(); i++) if (!a.getJSONObject(i).optBoolean("draft")) out.add(parse(a.getJSONObject(i)));
+            return out;
+        } catch (Exception e) {
+            log.log("release notes failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    static Release parse(JSONObject o) throws Exception {
+        Release r = new Release();
+        r.tag = o.optString("tag_name", "");
+        String digits = r.tag.replaceAll("[^0-9]", "");
+        r.version = digits.isEmpty() ? 0 : Integer.parseInt(digits.length() > 9 ? digits.substring(0, 9) : digits);
+        r.notes = o.optString("body", "").trim();
+        r.published = parseTime(o.optString("published_at", ""));
+        JSONArray as = o.optJSONArray("assets");
+        if (as != null) for (int i = 0; i < as.length(); i++) {
+            JSONObject a = as.getJSONObject(i);
+            String n = a.optString("name");
+            if (n.equals("vrfrida.apk")) { r.apkUrl = a.optString("browser_download_url"); r.apkSize = a.optLong("size"); }
+            else if (n.equals("menu.js")) r.menuUrl = a.optString("browser_download_url");
+        }
+        r.prerelease = o.optBoolean("prerelease");
+        return r;
     }
 
     static long parseTime(String iso) {
@@ -108,12 +131,12 @@ final class Updater {
     /** background thread: what's new, said in the log. returns the release if it is newer than this install */
     Release check(boolean quiet) {
         String repo = repo(act);
-        if (repo.isEmpty()) { if (!quiet) log.log("no update repo set (Log tab -> Updates)"); return null; }
+        if (repo.isEmpty()) { if (!quiet) log.log("no update repo set (Updates tab)"); return null; }
         Release r = latest(repo);
         if (r == null) return null;
         long have = installedVersion();
         if (r.version > have && r.apkUrl != null) {
-            log.log("update available: " + r.tag + " (you have version " + have + "). Press Update in the Log tab");
+            log.log("update available: " + r.tag + " (you have version " + have + "). Press Update on the Updates tab");
             if (!r.notes.isEmpty()) log.log("  " + r.notes.replace("\n", "\n  "));
             return r;
         }

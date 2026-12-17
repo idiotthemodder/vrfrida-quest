@@ -33,6 +33,20 @@ echo "== menu + bridge template"
 python3 "$MODS/builtin/gen.py"   # builtin/*.js -> vendor/builtin_plugins.ts
 (cd "$MODS" && frida-compile UniversalMenu.ts -S -B iife -T none -o "$OLDPWD/$OUT/assets/menu.js")
 cp "$TOOLKIT_BRIDGE" "$OUT/assets/frida-il2cpp-bridge.js"
+# make the bundled bridge tolerate builds that strip the il2cpp_domain_get_assemblies export (e.g. UnityTag /
+# com.antifridaroot.antiverityroot): fall back to the managed AppDomain.GetAssemblies() instead of throwing.
+python3 - "$OUT/assets/frida-il2cpp-bridge.js" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = "            let handles = readNativeList(_ => Il2Cpp.exports.domainGetAssemblies(this, _));"
+new = "            let handles = []; try { handles = readNativeList(_ => Il2Cpp.exports.domainGetAssemblies(this, _)); } catch (e) { handles = []; }"
+if old in s:
+    open(p, "w").write(s.replace(old, new, 1)); print("   patched bundled bridge: stripped-export assemblies fallback")
+else:
+    sys.exit("build.sh: could not patch assemblies getter in bundled bridge (toolkit layout changed)")
+PY
+# native calls propagate faults instead of Frida stealing them (stolen ART faults crash the next GC, see the script)
+python3 patch_bridge_faults.py "$OUT/assets/frida-il2cpp-bridge.js"
 cp assets/appsafety_spoof.js "$OUT/assets/appsafety_spoof.js"
 # agent for com.oculus.vrshell (hides the Quest cursor over vrfrida), bundles frida-java-bridge
 [ -d shellagent/node_modules/frida-java-bridge ] || (cd shellagent && npm install --no-audit --no-fund --silent)

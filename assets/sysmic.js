@@ -13,7 +13,9 @@
 // Status lines are printed as "[sysmic] ..." (frida-inject writes them to the log the app reads).
 
 var S = { vol: 1, mute: false, loop: false,
-          load: null, loadRate: 24000, loadLen: 0, pcm: null, srcRate: 24000, cur: 0,
+          load: null, loadRate: 24000, loadLen: 0, pcm: null, srcRate: 24000,
+          streams: {},   // per input stream: { cur, done, at, fmt }. Each recording app (party chat + a game) gets its own
+                         // cursor: one shared cursor played the sound at 2x when two apps recorded at once
           reads: 0, mixed: 0, lastRead: 0, err: "" };
 
 function say(m) { console.log("[sysmic] " + m); }
@@ -48,14 +50,14 @@ function chunk(b64) {
 }
 
 // mix into one HAL block: interleaved ch channels, 16 / 24-in-32 / 32 bit ints or float
-function mix(ptr, frames, ch, bits, rate) {
-    var src = S.pcm; if (!src) return;
+function mix(ptr, frames, ch, bits, rate, st) {
+    var src = st.done ? null : S.pcm; if (!src && !S.mute) return;
     var isFloat = bits === 0;
     var bps = bits === 16 ? 2 : 4, n = frames * ch;
     var ab = ptr.readByteArray(n * bps);
     var a = bits === 16 ? new Int16Array(ab) : isFloat ? new Float32Array(ab) : new Int32Array(ab);
     var scale = bits === 16 ? 32767 : bits === 24 ? 8388607 : isFloat ? 1 : 2147483647;
-    var step = S.srcRate / rate, L = src.length, cur = S.cur, vol = S.vol, mute = S.mute;
+    var step = S.srcRate / rate, L = src ? src.length : 0, cur = st.cur, vol = S.vol, mute = S.mute;
     for (var i = 0; i < frames; i++) {
         var s = 0;
         if (src) {
@@ -63,7 +65,7 @@ function mix(ptr, frames, ch, bits, rate) {
             if (k < L - 1) { var t = cur - k; s = (src[k] + (src[k + 1] - src[k]) * t) * vol; }
             else if (k < L) s = src[k] * vol;
             cur += step;
-            if (cur >= L) { if (S.loop) cur = 0; else { src = null; S.pcm = null; say("done"); } }
+            if (cur >= L) { if (S.loop) cur = 0; else { src = null; st.done = true; finishIfAllDone(); } }
         } else if (!mute) break;
         for (var c = 0; c < ch; c++) {
             var j = i * ch + c, v = (mute ? 0 : a[j] / scale) + s;
@@ -71,9 +73,16 @@ function mix(ptr, frames, ch, bits, rate) {
             a[j] = isFloat ? v : Math.round(v * scale);
         }
     }
-    S.cur = cur;
+    st.cur = cur;
     ptr.writeByteArray(ab);
     S.mixed++;
+}
+
+// the sound ends once every stream that recorded in the last second has played it all
+function finishIfAllDone() {
+    var now = Date.now();
+    for (var k in S.streams) { var t = S.streams[k]; if (!t.done && now - t.at < 1000) return; }
+    S.pcm = null; say("done");
 }
 
 // RecordThread reads each block straight from the HAL stream: StreamInHalHidl::read(buffer, bytes, size_t* read)
@@ -96,7 +105,7 @@ function findRead() {
 var hal = findRead(), rd = hal ? hal.at : null;
 if (!hal) say("error: StreamInHal*::read not found in libaudiohal, can't hook the mic");
 else Interceptor.attach(hal.at, {
-    onEnter: function (args) { this.buf = args[1]; this.bytes = args[2].toUInt32(); this.got = args[3]; },
+    onEnter: function (args) { this.st = args[0].toString(); this.buf = args[1]; this.bytes = args[2].toUInt32(); this.got = args[3]; },
     onLeave: function (ret) {
         S.reads++; S.lastRead = Date.now();
         if (!S.pcm) return;
@@ -110,8 +119,11 @@ else Interceptor.attach(hal.at, {
             if (ch < 1 || ch > 8 || ch !== Math.floor(ch)) return;
             var frames = Math.floor(Math.min(n, this.bytes) / fs);
             var desc = rate + "Hz/" + ch + "ch/" + (bits || "float");
-            if (S.fmt !== desc) { S.fmt = desc; say("mic stream: " + desc); }
-            mix(this.buf, frames, ch, bits, rate);
+            var st = S.streams[this.st];
+            if (!st) { st = S.streams[this.st] = { cur: 0, done: false, at: 0, fmt: "" }; }
+            st.at = Date.now();
+            if (st.fmt !== desc) { st.fmt = desc; S.fmt = desc; say("mic stream " + this.st + ": " + desc); }   // once per stream
+            mix(this.buf, frames, ch, bits, rate, st);
         } catch (e) { S.pcm = null; S.err = String(e); say("mix failed: " + e); }
     },
 });
@@ -129,7 +141,7 @@ rpc.exports = {
             case "play":
                 if (S.load) { S.pcm = S.load.subarray(0, S.loadLen); S.srcRate = S.loadRate; S.load = null; }
                 if (!S.pcm) { say("nothing loaded"); break; }
-                S.cur = 0;
+                S.streams = {};
                 say("playing " + (S.pcm.length / S.srcRate).toFixed(1) + " s" + (Date.now() - S.lastRead > 1000 ? " (no app is recording the mic right now: it plays once one does)" : ""));
                 break;
             case "stop": S.pcm = null; S.load = null; say("stopped"); break;
@@ -139,7 +151,7 @@ rpc.exports = {
                 if (m.loop !== undefined) S.loop = !!m.loop;
                 break;
             case "status":
-                say("status reads=" + S.reads + " mixed=" + S.mixed + " recording=" + (Date.now() - S.lastRead < 1000) + " playing=" + !!S.pcm + " stream=" + S.fmt + (S.err ? " err=" + S.err : ""));
+                say("status reads=" + S.reads + " mixed=" + S.mixed + " recording=" + (Date.now() - S.lastRead < 1000) + " playing=" + !!S.pcm + " streams=" + Object.keys(S.streams).map(function (k) { return S.streams[k].fmt; }).join(",") + (S.err ? " err=" + S.err : ""));
                 break;
         }
     },

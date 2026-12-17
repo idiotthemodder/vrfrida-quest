@@ -73,6 +73,7 @@ def main():
         cut(src, "const SND_STYLES", "const CLICK_STYLES", "SND_STYLES"),   # CLICK_STYLES is built from it
         line(src, r"^\s*const CLICK_STYLES = .*$", "CLICK_STYLES"),
         cut(src, "const BG_NAMES", "let bgFailed", "backgrounds"),
+        cut(src, "const GUN_COLS", "const GUN: {", "gun settings"),   # Settings > Gun, shown per game in the app
     ]
     tail = r"""
     function themeOut(t: any) {
@@ -86,7 +87,7 @@ def main():
     const patColors: any[] = [];
     for (let i = 0; i < PAT_COLORS.length; i++) { setPatColor.v = i; patColors.push(i === 0 || i === 5 ? null : patColor()); }
     send({ type: "json", name: "themes.json", data: { themes, aliases: THEME_ALIASES } });
-    send({ type: "json", name: "meta.json", data: { BG_NAMES, BG_SETS, BG_GLOW, PAT_COLORS, patColors, CURSOR_SHAPES, CURSOR_COLORS, CLICK_STYLES } });
+    send({ type: "json", name: "meta.json", data: { BG_NAMES, BG_SETS, PAT_COLORS, patColors, CURSOR_SHAPES, CURSOR_COLORS, CLICK_STYLES, GUN_DEFS } });
     send({ type: "img", name: "spiral.png", w: PAT_N, h: PAT_N }, patternBytes.buffer as ArrayBuffer);
     const ids: string[] = [];
     for (const set of BG_SETS) for (const l of set) if (!l.id.startsWith("pat:") && ids.indexOf(l.id) < 0) ids.push(l.id);
@@ -98,7 +99,7 @@ def main():
     # the menu's top-of-file defaults (what a missing settings.json falls back to)
     consts = {}
     for name in ("THEME", "ROUNDING", "WINDOW_WIDTH", "PAGE_HEIGHT", "SPIRAL_SPIN", "SPIRAL_CENTER", "RAY_PITCH_DEG", "SHOW_LASER",
-                 "HUD_ENABLED", "WRIST_MENU", "ALWAYS_ON_TOP", "STABILIZE", "ROW_LAYOUT", "WINDOW_PATTERN", "MENU_HOLD_X", "MENU_TITLE"):
+                 "HUD_ENABLED", "WRIST_MENU", "ALWAYS_ON_TOP", "STABILIZE", "ROW_LAYOUT", "WINDOW_PATTERN", "MENU_HOLD_X", "MENU_TITLE", "UI_STYLE"):
         m = re.search(r"^const %s\s*(?::\s*\w+)?\s*=\s*(.+?);" % name, src, re.M)
         if m:
             try:
