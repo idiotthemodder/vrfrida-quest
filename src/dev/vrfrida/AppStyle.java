@@ -59,6 +59,12 @@ final class AppStyle {
     boolean glass() { return design().equals("glass"); }
     float glassBlur() { return (float) clamp(o.optDouble("glassBlur", 0.5), 0, 1); }
     float glassTint() { return (float) clamp(o.optDouble("glassTint", 0.3), 0, 1); }
+    // Figma's Glass effect controls: refraction, depth, dispersion, light angle + intensity (frost = glassBlur)
+    float glassRefraction() { return (float) clamp(o.optDouble("glassRefraction", 0.6), 0, 1); }
+    float glassDepth() { return (float) clamp(o.optDouble("glassDepth", 0.4), 0, 1); }
+    float glassDispersion() { return (float) clamp(o.optDouble("glassDispersion", 0.4), 0, 1); }
+    float glassLightAngle() { return (float) clamp(o.optDouble("glassLightAngle", 225), 0, 360); }
+    float glassLight() { return (float) clamp(o.optDouble("glassLight", 0.7), 0, 1); }
     float bounce() { return (float) clamp(o.optDouble("bounce", 0.6), 0, 1); }
     float density() { return (float) clamp(o.optDouble("density", 1), 0.6, 1.6); }
     boolean swIcons() { return o.optBoolean("swIcons", true); }

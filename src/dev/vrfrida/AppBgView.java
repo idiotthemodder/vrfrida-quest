@@ -60,7 +60,7 @@ final class AppBgView extends View {
         boolean leaning = Math.abs(tx - sx) > 0.002f || Math.abs(ty - sy) > 0.002f;
         float d = getResources().getDisplayMetrics().density, ox = (sx - 0.5f) * 60 * d, oy = (sy - 0.5f) * 60 * d;
         scene(c, w, h, t, ox, oy);
-        // Liquid Glass: the same frame at 1/8 .. 1/24 size; panels scale their part of it back up (= blur)
+        // Liquid Glass: the same frame at 1/6 size, blurred (Glass.blur), panels sample their part of it
         if (Glass.on && w > 0 && h > 0) {
             int k = Glass.scale(), bw = Math.max(1, Math.round(w / k)), bh = Math.max(1, Math.round(h / k));
             if (small == null || small.getWidth() != bw || small.getHeight() != bh) small = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
@@ -70,6 +70,7 @@ final class AppBgView extends View {
             scene(smallC, w, h, t, ox, oy);
             smallC.restore();
             smallC.setBitmap(null);
+            Glass.blur(small);
             Glass.backdrop = small;
             Glass.bgW = (int) w;
             getLocationInWindow(Glass.bgLoc);

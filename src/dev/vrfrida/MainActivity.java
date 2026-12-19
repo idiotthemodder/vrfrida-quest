@@ -695,7 +695,7 @@ public class MainActivity extends Activity {
             if (changed[0]) { io.execute(this::pushSoundsNow); ui.post(this::rebuild); }
         });
         dlg.show();
-        if (dlg.getWindow() != null) dlg.getWindow().setLayout(dp(900), dp(700));
+        dlg.size(dp(900), dp(700));
     }
 
     static List<File> fontFiles() {
@@ -750,7 +750,7 @@ public class MainActivity extends Activity {
         fill[0].run();
         dlg.setOnDismissListener(x -> ui.post(this::rebuild));
         dlg.show();
-        if (dlg.getWindow() != null) dlg.getWindow().setLayout(dp(900), dp(700));
+        dlg.size(dp(900), dp(700));
     }
 
     void whatsNewDialog(String news) {
@@ -760,7 +760,7 @@ public class MainActivity extends Activity {
         sv.addView(t);
         M3Dialog dlg = new M3Dialog().title("What's new in your plugins").view(sv).positive("OK", null);
         dlg.show();
-        if (dlg.getWindow() != null) dlg.getWindow().setLayout(dp(900), -2);
+        dlg.size(dp(900), -2);
     }
 
     void renameSound(File f, Runnable after) {
@@ -1106,8 +1106,10 @@ public class MainActivity extends Activity {
 
     /** Liquid Glass control fill: frosted white (or a lit gradient of `color` for primary), hairline edge, pill shape */
     GradientDrawable glassFill(int color, float radiusDp) {
-        GradientDrawable d = color == 0 ? new GradientDrawable() : new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{M3.mix(color, 0xFFFFFFFF, 0.28), color});
-        if (color == 0) d.setColor(M3.luminance(m3("surface")) > 0.4 ? 0x14000000 : 0x1CFFFFFF);
+        boolean lightUi = M3.luminance(m3("surface")) > 0.4;
+        // lit from above: brighter top, so controls read as raised glass instead of flat frost
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, color != 0 ? new int[]{M3.mix(color, 0xFFFFFFFF, 0.28), color}
+                : lightUi ? new int[]{0x30FFFFFF, 0x10000000} : new int[]{0x30FFFFFF, 0x12FFFFFF});
         d.setCornerRadius(dp(radiusDp * 2));
         d.setStroke(Math.max(1, dp(1)), color == 0 ? 0x22FFFFFF : 0x44FFFFFF);
         return d;
@@ -1402,7 +1404,7 @@ public class MainActivity extends Activity {
             ScrollView sv = new ScrollView(this);
             sv.addView(list);
             sv.setBackground(rr(m3("surfaceContainer"), 12));
-            PopupWindow pw = new PopupWindow(sv, Math.max(anchor.getWidth(), dp(220)), Math.min(dp(44) * labels.length + dp(12), dp(420)), true);
+            PopupWindow pw = new PopupWindow(new CursorFrame(sv), Math.max(anchor.getWidth(), dp(220)), Math.min(dp(44) * labels.length + dp(12), dp(420)), true);
             pw.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             pw.setElevation(dp(8));
             for (int i = 0; i < labels.length; i++) {
@@ -2175,21 +2177,15 @@ public class MainActivity extends Activity {
 
     /** a themed dialog: content on top, buttons at the bottom */
     android.app.Dialog themedDialog(View content, View buttons) {
-        android.app.Dialog dl = new android.app.Dialog(this);
-        dl.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        OverlayDialog dl = new OverlayDialog();
         LinearLayout box = vbox();
-        box.setBackground(rr(m3("surfaceContainerHigh"), 28));
+        if (st.glass()) pane(box, 28); else box.setBackground(rr(m3("surfaceContainerHigh"), 28));
         box.setPadding(dp(24), dp(22), dp(24), dp(18));
         ScrollView sv = new ScrollView(this);
         sv.addView(content);
         box.addView(sv, lp(-1, 0, 1));
         if (buttons != null) { buttons.setPadding(0, dp(10), 0, 0); box.addView(buttons, lp(-1, -2, 0)); }
-        dl.setContentView(box);
-        android.view.Window w = dl.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            w.setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.8f), (int) (getResources().getDisplayMetrics().heightPixels * 0.85f));
-        }
+        dl.setCard(box, (int) (getResources().getDisplayMetrics().widthPixels * 0.8f), (int) (getResources().getDisplayMetrics().heightPixels * 0.85f));
         return dl;
     }
 
@@ -3073,12 +3069,17 @@ public class MainActivity extends Activity {
         String bgk = st.bg();
         Glass.on = st.glass() && !bgk.equals("menu");
         Glass.blur = st.glassBlur();
+        Glass.refraction = st.glassRefraction(); Glass.depth = st.glassDepth(); Glass.dispersion = st.glassDispersion();
+        Glass.lightAngle = st.glassLightAngle(); Glass.lightI = st.glassLight();
+        Glass.frame();
         if (!Glass.on) Glass.backdrop = null;
         appBg.set(bgk, st.bgStrength(), st.bgSpeed(), st.bgAnimate(), m3("surface"), m3("primary"), m3("secondary"), m3("tertiary"), m3("onSurface"), m3("primaryContainer"), st.bgFollow());
         appMenuBg.setVisibility(bgk.equals("menu") ? View.VISIBLE : View.GONE);
         appMenuBg.setAlpha(st.bgStrength());
-        cursor.style(st.cursor(), st.cursorSize(), st.cursorColor(), st.cursorTrail(), m3("primary"), m3("tertiary"));
+        styleCursor(cursor);
     }
+
+    void styleCursor(CursorView c) { c.style(st.cursor(), st.cursorSize(), st.cursorColor(), st.cursorTrail(), m3("primary"), m3("tertiary")); }
 
     /** hide / show the Quest's own cursor over this app (root: agent in vrshell, see Core.shellCursor) */
     void syncQuestPointer() {
@@ -3217,6 +3218,7 @@ public class MainActivity extends Activity {
         if (v != hoverView) { if (v != null && !pressed) sfx.play("hover"); hoverView = v; }
         cursor.move(x, y, v != null);
         appBg.px = x; appBg.py = y;
+        Glass.lightAt(wx, wy);
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
@@ -3323,7 +3325,12 @@ public class MainActivity extends Activity {
         d.addView(section("Style"));
         d.addView(sChoice("Design", "design", AppStyle.DESIGNS, AppStyle.DESIGN_LABELS, st.design(), true));
         if (st.glass()) {
-            d.addView(sSlider("Glass blur", "glassBlur", st.glassBlur(), 0, 1, 2, false));
+            d.addView(sSlider("Frost", "glassBlur", st.glassBlur(), 0, 1, 2, false));
+            d.addView(sSlider("Refraction", "glassRefraction", st.glassRefraction(), 0, 1, 2, false));
+            d.addView(sSlider("Depth", "glassDepth", st.glassDepth(), 0, 1, 2, false));
+            d.addView(sSlider("Dispersion", "glassDispersion", st.glassDispersion(), 0, 1, 2, false));
+            d.addView(sSlider("Light angle", "glassLightAngle", st.glassLightAngle(), 0, 360, 0, false));
+            d.addView(sSlider("Light intensity", "glassLight", st.glassLight(), 0, 1, 2, false));
             d.addView(sSlider("Glass tint", "glassTint", st.glassTint(), 0, 1, 2, true));
         }
 
@@ -3390,7 +3397,7 @@ public class MainActivity extends Activity {
         sr.addView(withIcon(button("Paste style code", false, v -> pasteStyle(), false), "download"), lpm(0, -2, 1, 3));
         sr.addView(dangerButton("Reset all", v -> {
             JSONObject o = appLook.root;
-            for (String k : new String[]{"appTheme", "mode", "hue", "chroma", "design", "glassBlur", "glassTint", "bounce", "density", "swIcons", "bgFollow", "nav", "navLabels", "uiScale", "corners", "font", "appBg", "bgStrength", "bgSpeed", "animate",
+            for (String k : new String[]{"appTheme", "mode", "hue", "chroma", "design", "glassBlur", "glassTint", "glassRefraction", "glassDepth", "glassDispersion", "glassLightAngle", "glassLight", "bounce", "density", "swIcons", "bgFollow", "nav", "navLabels", "uiScale", "corners", "font", "appBg", "bgStrength", "bgSpeed", "animate",
                     "motion", "motionSpeed", "sfx", "sfxVol", "sfxPack", "sfxHover", "cursor", "cursorSize", "cursorColor", "cursorTrail", "hidePointer", "boot"}) o.remove(k);
             log("app style reset to defaults");
             styleChanged(true);
@@ -3517,19 +3524,93 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    // ================================================================ popups with their own cursor
+    /**
+     * dialogs and popups are separate windows: the main window's cursor can't draw there and gets no hover events.
+     * This wraps a popup's content with its own CursorView and feeds it from the popup's events
+     */
+    final class CursorFrame extends FrameLayout {
+        final CursorView cur = new CursorView(MainActivity.this);
+        final View content;
+        View hov;
+
+        CursorFrame(View content) { this(content, new FrameLayout.LayoutParams(-1, -1)); }
+        CursorFrame(View content, FrameLayout.LayoutParams lp) {
+            super(MainActivity.this);
+            this.content = content;
+            addView(content, lp);
+            addView(cur, new FrameLayout.LayoutParams(-1, -1));
+            styleCursor(cur);
+        }
+
+        void at(float x, float y, boolean pressed) {
+            View v = clickableAt(content, x - content.getLeft() - content.getTranslationX(), y - content.getTop() - content.getTranslationY());
+            if (v != hov) { if (v != null && !pressed) sfx.play("hover"); hov = v; }
+            cur.move(x, y, v != null);
+            int[] l = new int[2];
+            getLocationInWindow(l);
+            Glass.lightAt(x + l[0], y + l[1]);
+        }
+
+        @Override public boolean dispatchHoverEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_HOVER_EXIT) { cur.exit(); hov = null; } else at(e.getX(), e.getY(), false);
+            return super.dispatchHoverEvent(e);
+        }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent e) {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) { at(e.getX(), e.getY(), true); cur.press(e.getX(), e.getY()); }
+            else if (a == MotionEvent.ACTION_MOVE) at(e.getX(), e.getY(), true);
+            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) cur.release();
+            return super.dispatchTouchEvent(e);
+        }
+    }
+
+    /** a dialog whose window covers the whole app (so the cursor works around the card too), card centered, tap outside cancels */
+    class OverlayDialog extends android.app.Dialog {
+        View cardView;
+        CursorFrame frame;
+
+        OverlayDialog() { super(MainActivity.this); requestWindowFeature(android.view.Window.FEATURE_NO_TITLE); }
+
+        void setCard(View c, int w, int h) {
+            cardView = c;
+            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+            p.setMargins(dp(24), dp(24), dp(24), dp(24));
+            frame = new CursorFrame(c, p);
+            setContentView(frame);
+            android.view.Window win = getWindow();
+            if (win != null) { win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); win.setLayout(-1, -1); win.setDimAmount(0.5f); }
+        }
+
+        void size(int w, int h) {
+            ViewGroup.LayoutParams p = cardView.getLayoutParams();
+            p.width = w; p.height = h;
+            cardView.setLayoutParams(p);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN && cardView != null) {
+                int[] l = new int[2];
+                cardView.getLocationInWindow(l);
+                if (e.getX() < l[0] || e.getY() < l[1] || e.getX() > l[0] + cardView.getWidth() || e.getY() > l[1] + cardView.getHeight()) { cancel(); return true; }
+            }
+            return super.onTouchEvent(e);
+        }
+    }
+
     // ================================================================ M3 dialog
     /**
      * replaces AlertDialog (Horizon draws it grey and square): surfaceContainerHigh card, 28dp corners, headline, body,
      * content, buttons on the right (confirm filled, Delete in error colors, the rest text buttons). Chains like AlertDialog.Builder
      */
-    final class M3Dialog extends android.app.Dialog {
+    final class M3Dialog extends OverlayDialog {
         final LinearLayout card = vbox(), headBox = vbox(), msgBox = vbox(), contentBox = vbox(), buttons = new LinearLayout(MainActivity.this);
         View pos, neg, neu;
 
         M3Dialog() {
-            super(MainActivity.this);
-            requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
-            card.setBackground(st.glass() ? glassFill(0, 28) : rr(m3("surfaceContainerHigh"), 28));
+            if (st.glass()) pane(card, 28); else card.setBackground(rr(m3("surfaceContainerHigh"), 28));
             card.setPadding(dp(24), dp(24), dp(24), dp(18));
             card.setElevation(dp(6));
             card.addView(headBox);
@@ -3537,9 +3618,7 @@ public class MainActivity extends Activity {
             card.addView(contentBox, lp(-1, -2, 1));
             buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             card.addView(buttons, lpGap(-1, -2, 0, 0, dp(20), 0, 0));
-            setContentView(card);
-            android.view.Window w = getWindow();
-            if (w != null) { w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setLayout(dp(640), -2); w.setDimAmount(0.5f); }
+            setCard(card, dp(640), -2);
         }
 
         M3Dialog title(CharSequence t) {
@@ -3572,7 +3651,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams p = lp(-1, -2, 1);
             contentBox.removeAllViews();
             contentBox.addView(sv, p);
-            if (getWindow() != null) getWindow().setLayout(dp(760), Math.min(dp(720), dp(200) + labels.length * dp(52)));
+            size(dp(760), Math.min(dp(720), dp(200) + labels.length * dp(52)));
             return this;
         }
 
@@ -3678,7 +3757,7 @@ public class MainActivity extends Activity {
         list.setBackground(rr(m3("surfaceContainer"), 16));
         list.setElevation(dp(6));
         list.setPadding(dp(4), dp(8), dp(4), dp(8));
-        android.widget.PopupWindow pw = new android.widget.PopupWindow(list, dp(260), -2, true);
+        android.widget.PopupWindow pw = new android.widget.PopupWindow(new CursorFrame(list), dp(260), -2, true);
         for (int i = 0; i < items.length; i++) {
             final int k = i;
             TextView t = type(items[i], "labelLarge", m3("onSurface"));
