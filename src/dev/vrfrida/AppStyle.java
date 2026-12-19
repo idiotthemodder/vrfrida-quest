@@ -43,8 +43,8 @@ final class AppStyle {
     static final String[] CURSOR_COLORS = {"accent", "white", "tertiary", "rainbow"};
     static final String[] CURSOR_COLOR_LABELS = {"Accent", "White", "Tertiary", "Rainbow"};
 
-    static final String[] BOOTS = {"orbit", "glitch", "pulse", "off"};
-    static final String[] BOOT_LABELS = {"Orbit", "Glitch", "Pulse", "Off"};
+    static final String[] BOOTS = {"material", "orbit", "glitch", "pulse", "off"};
+    static final String[] BOOT_LABELS = {"Material (new)", "Orbit", "Glitch", "Pulse", "Off"};
 
     final JSONObject o;
 
@@ -89,7 +89,7 @@ final class AppStyle {
     String cursorColor() { return pick(CURSOR_COLORS, "cursorColor", "accent"); }
     boolean cursorTrail() { return o.optBoolean("cursorTrail", false); }
     boolean hidePointer() { return o.optBoolean("hidePointer", true); }
-    String boot() { return pick(BOOTS, "boot", "orbit"); }
+    String boot() { return pick(BOOTS, "boot", "material"); }
 
     Typeface typeface(boolean medium) {
         String f = font();

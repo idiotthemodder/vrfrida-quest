@@ -765,9 +765,7 @@ public class MainActivity extends Activity {
 
     void renameSound(File f, Runnable after) {
         String name = f.getName(), ext = name.substring(name.lastIndexOf('.'));
-        EditText e = new EditText(this);
-        e.setText(name.substring(0, name.lastIndexOf('.')));
-        e.setSingleLine(true);
+        EditText e = field("new name", name.substring(0, name.lastIndexOf('.')), 120);
         e.setSelectAllOnFocus(true);
         new M3Dialog().title("Rename").view(e)
                 .positive("Rename", (d, w) -> {
@@ -989,15 +987,7 @@ public class MainActivity extends Activity {
         }
 
         d.addView(section("Settings"));
-        EditText repo = new EditText(this);
-        repo.setSingleLine(true);
-        repo.setHint("owner/repo on GitHub");
-        repo.setText(Updater.repo(this));
-        repo.setTextSize(15 * st.uiScale());
-        repo.setTextColor(m3("onSurface"));
-        repo.setHintTextColor(m3("onSurfaceVariant"));
-        repo.setBackground(rr(m3("surfaceContainerHighest"), 12));
-        repo.setPadding(dp(16), dp(12), dp(16), dp(12));
+        EditText repo = field("owner/repo on GitHub", Updater.repo(this), 100);
         repo.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
@@ -1638,7 +1628,7 @@ public class MainActivity extends Activity {
     }
 
     Widgets.Logo logoMark(int sizeDp) {
-        Widgets.Logo l = new Widgets.Logo(this, m3("primary"), st.motion() && st.bgAnimate());
+        Widgets.Logo l = new Widgets.Logo(this, m3("primaryContainer"), m3("onPrimaryContainer"), st.motion() && st.bgAnimate());
         l.speed = st.motionSpeed();
         l.setTooltipText("vrfrida");
         return l;
@@ -1735,8 +1725,9 @@ public class MainActivity extends Activity {
         q.setHint("search games");
         q.setText(search);
         q.setTextSize(15 * st.uiScale());
-        q.setTextColor(col("Text"));
-        q.setHintTextColor(col("TextDisabled"));
+        q.setTextColor(m3("onSurface"));
+        q.setHintTextColor(m3("onSurfaceVariant"));
+        q.setTypeface(st.typeface(false));
         q.setBackground(st.glass() ? glassFill(0, 14) : rr(m3("surfaceContainerHigh"), 28));
         q.setPadding(dp(20), dp(14), dp(20), dp(14));
         q.setCompoundDrawablesRelative(icon("search", m3("onSurfaceVariant"), 22), null, null, null);
@@ -2302,16 +2293,44 @@ public class MainActivity extends Activity {
         dl[0].show();
     }
 
+    /**
+     * M3 filled text field look for any EditText: surfaceContainerHighest, rounded top, an indicator line at the
+     * bottom (primary + thicker while focused), M3 text / hint / cursor / selection colors and the app font
+     */
+    void m3Field(EditText e) {
+        e.setTextSize(16 * st.uiScale());
+        e.setTypeface(st.typeface(false));
+        e.setTextColor(m3("onSurface"));
+        e.setHintTextColor(m3("onSurfaceVariant"));
+        e.setHighlightColor(m3("primary", 0.35f));
+        GradientDrawable caret = new GradientDrawable();
+        caret.setColor(m3("primary"));
+        caret.setSize(dp(2), -1);
+        if (android.os.Build.VERSION.SDK_INT >= 29) e.setTextCursorDrawable(caret);
+        e.setPadding(dp(16), dp(14), dp(16), dp(14));
+        Runnable paint = () -> {
+            boolean f = e.hasFocus();
+            float r = dp(12);
+            GradientDrawable box = new GradientDrawable();
+            box.setColor(st.glass() ? (M3.luminance(m3("surface")) > 0.4 ? 0x18000000 : 0x22FFFFFF) : m3("surfaceContainerHighest"));
+            box.setCornerRadii(new float[]{r, r, r, r, dp(4), dp(4), dp(4), dp(4)});
+            GradientDrawable line = new GradientDrawable();
+            line.setColor(f ? m3("primary") : m3("onSurfaceVariant"));
+            android.graphics.drawable.LayerDrawable ld = new android.graphics.drawable.LayerDrawable(new Drawable[]{box, line});
+            ld.setLayerHeight(1, f ? dp(2) : Math.max(1, dp(1)));
+            ld.setLayerGravity(1, Gravity.BOTTOM | Gravity.FILL_HORIZONTAL);
+            e.setBackground(ld);
+        };
+        paint.run();
+        e.setOnFocusChangeListener((v, has) -> paint.run());
+    }
+
     EditText field(String hint, String value, int maxLen) {
         EditText e = new EditText(this);
         e.setSingleLine(true);
         e.setHint(hint);
         e.setText(value);
-        e.setTextSize(15 * st.uiScale());
-        e.setTextColor(col("Text"));
-        e.setHintTextColor(col("TextDisabled"));
-        e.setBackground(rr(m3("surfaceContainerHighest"), 12));
-        e.setPadding(dp(16), dp(12), dp(16), dp(12));
+        m3Field(e);
         e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(maxLen)});
         e.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
@@ -3106,8 +3125,9 @@ public class MainActivity extends Activity {
     void showBoot(boolean withSound) {
         if (boot != null) return;
         if (S == null) colorsNow();
-        boot = new BootView(this, st.boot().equals("off") ? "orbit" : st.boot(), S,
+        boot = new BootView(this, st.boot().equals("off") ? "material" : st.boot(), S,
                 () -> lastLine.isEmpty() ? status : lastLine, () -> { boot = null; sfx.play("whoosh"); enterMotion(tabScroll != null ? tabScroll.getChildAt(0) : null); });
+        boot.font = st.emphasized();
         host.addView(boot, new FrameLayout.LayoutParams(-1, -1));
         configureSfx(withSound);
     }

@@ -24,7 +24,10 @@ final class AppBgView extends View {
     boolean follow = true;                // the whole background leans (parallax) toward the pointer
     float sx = 0.5f, sy = 0.5f;           // smoothed pointer, 0..1
     int light;                            // light mode: aurora blends multiply-ish (no screen glow on white)
-    android.graphics.Bitmap small;
+    // three backdrops in turn: the render thread may still be drawing the previous frame's one while this frame
+    // paints the next, and painting the one it reads made the glass tear and flicker
+    final android.graphics.Bitmap[] smalls = new android.graphics.Bitmap[3];
+    int smallI;
     final Canvas smallC = new Canvas();
 
     final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -63,7 +66,9 @@ final class AppBgView extends View {
         // Liquid Glass: the same frame at 1/6 size, blurred (Glass.blur), panels sample their part of it
         if (Glass.on && w > 0 && h > 0) {
             int k = Glass.scale(), bw = Math.max(1, Math.round(w / k)), bh = Math.max(1, Math.round(h / k));
-            if (small == null || small.getWidth() != bw || small.getHeight() != bh) small = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+            smallI = (smallI + 1) % smalls.length;
+            android.graphics.Bitmap small = smalls[smallI];
+            if (small == null || small.getWidth() != bw || small.getHeight() != bh) small = smalls[smallI] = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
             smallC.setBitmap(small);
             smallC.save();
             smallC.scale(bw / w, bh / h);

@@ -1,8 +1,8 @@
 package dev.vrfrida;
 
 import android.content.Context;
-import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -247,40 +247,38 @@ final class Widgets {
 
     // ================================================================ logo
     /** the launcher icon itself, duotoned in the scheme's primary, floating a little */
+    /** the app mark: the v in an M3 cookie shape (same as the launcher icon and the boot screen), turning and morphing slowly */
     static final class Logo extends View {
-        static Bitmap icon;
-        int color;
+        int container, ink;
         boolean animate;
         float speed = 1f;
-        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        final RectF dst = new RectF();
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.Path shape = new android.graphics.Path(), v = new android.graphics.Path();
         final long t0 = System.currentTimeMillis();
 
-        Logo(Context c, int color, boolean animate) {
+        Logo(Context c, int container, int ink, boolean animate) {
             super(c);
-            this.color = color; this.animate = animate;
-            if (icon == null) icon = android.graphics.BitmapFactory.decodeResource(c.getResources(), c.getApplicationInfo().icon);
-            // duotone: the icon's brightness picks a shade between a deep and a pale primary (alpha / tile shape kept)
-            int dk = M3.mix(color, 0xFF000000, 0.8), lt = M3.mix(color, 0xFFFFFFFF, 0.55);
-            float[] m = new float[20];
-            for (int ch = 0; ch < 3; ch++) {
-                int sh = 16 - 8 * ch;
-                float d0 = (dk >> sh) & 255, span = ((lt >> sh) & 255) - d0;
-                m[ch * 5] = span * 0.299f / 255f; m[ch * 5 + 1] = span * 0.587f / 255f; m[ch * 5 + 2] = span * 0.114f / 255f; m[ch * 5 + 4] = d0;
-            }
-            m[18] = 1;
-            p.setColorFilter(new android.graphics.ColorMatrixColorFilter(m));
+            this.container = container; this.ink = ink; this.animate = animate;
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
         }
 
         @Override protected void onDraw(Canvas c) {
-            if (icon == null) return;
             float w = getWidth(), h = getHeight(), t = animate ? (System.currentTimeMillis() - t0) / 1000f * speed : 0;
-            float s = Math.min(w, h), dy = -s * 0.03f * (float) Math.sin(t * 1.05);
-            c.save();
-            c.rotate(-4f * (float) Math.sin(t * 0.7), w / 2, h / 2);
-            dst.set((w - s) / 2, (h - s) / 2 + dy, (w + s) / 2, (h + s) / 2 + dy);
-            c.drawBitmap(icon, null, dst, p);
-            c.restore();
+            float s = Math.min(w, h) / 2, cx = w / 2, cy = h / 2;
+            // cookie, breathing a little toward the flower
+            float k = animate ? 0.5f - 0.5f * (float) Math.cos(t * 0.8) : 0;
+            AppBgView.shapePath(shape, cx, cy, s, AppBgView.SHAPE_N[0], AppBgView.SHAPE_A[0], AppBgView.SHAPE_N[2], AppBgView.SHAPE_A[2], k, t * 12);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(container);
+            c.drawPath(shape, p);
+            float m = s * 0.4f;
+            v.reset();
+            v.moveTo(cx - m, cy - m * 0.62f); v.lineTo(cx, cy + m * 0.72f); v.lineTo(cx + m, cy - m * 0.62f);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(s * 0.17f);
+            p.setColor(ink);
+            c.drawPath(v, p);
             if (animate && isShown()) postInvalidateDelayed(33);
         }
     }
