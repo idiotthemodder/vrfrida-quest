@@ -942,11 +942,17 @@ public class MainActivity extends Activity {
             TextView tg = text(rel.tag, 18, m3("onSurface"));
             tg.setTypeface(medium());
             top.addView(tg);
-            String badge = rel.version == have ? "INSTALLED" : rel.version > have ? "NEW" : rel.prerelease ? "PRE-RELEASE" : null;
+            boolean isNew = rel.version > have && (!rel.prerelease || Updater.beta(this));
+            String badge = rel.version == have ? "INSTALLED" : isNew ? "NEW" : null;
             if (badge != null) {
                 LinearLayout.LayoutParams bp = lp(-2, -2, 0);
                 bp.setMargins(dp(10), 0, 0, 0);
-                top.addView(badge(badge, rel.version > have ? "primaryContainer" : "secondaryContainer", rel.version > have ? "onPrimaryContainer" : "onSecondaryContainer"), bp);
+                top.addView(badge(badge, isNew ? "primaryContainer" : "secondaryContainer", isNew ? "onPrimaryContainer" : "onSecondaryContainer"), bp);
+            }
+            if (rel.prerelease) {
+                LinearLayout.LayoutParams bp = lp(-2, -2, 0);
+                bp.setMargins(dp(6), 0, 0, 0);
+                top.addView(badge("BETA", "tertiaryContainer", "onTertiaryContainer"), bp);
             }
             top.addView(new View(this), lp(0, 1, 1));
             if (rel.published > 0) top.addView(text(new java.text.SimpleDateFormat("MMM d, yyyy", Locale.US).format(new java.util.Date(rel.published)), 13, m3("onSurfaceVariant")));
@@ -977,6 +983,9 @@ public class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable s) { Updater.setRepo(MainActivity.this, s.toString()); releases = null; }
         });
         d.addView(row("Update repo", repo));
+        d.addView(row("Beta updates", checkbox(Updater.beta(this),
+                "also get pre-release builds (voice / mic tests). Turning it off keeps the beta you have until a newer stable release is out",
+                on -> { Updater.setBeta(this, on); update = null; checkUpdate(); rebuild(); })));
         return d;
     }
 

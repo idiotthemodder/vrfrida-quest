@@ -27,7 +27,7 @@ if [ ! -f patchkey/key.pk8 ]; then
     openssl pkcs8 -topk8 -nocrypt -in patchkey/key.pem -outform DER -out patchkey/key.pk8
     openssl x509 -in patchkey/cert.pem -outform DER -out patchkey/cert.der
 fi
-rm -rf "$OUT"; mkdir -p "$OUT"/{assets/seed/plugins,assets/seed/patterns,assets/seed/sounds,res,classes,apk/lib/arm64-v8a}
+rm -rf "$OUT"; mkdir -p "$OUT"/{assets/seed/plugins,assets/seed/patterns,res,classes,apk/lib/arm64-v8a}
 
 echo "== menu + bridge template"
 python3 "$MODS/builtin/gen.py"   # builtin/*.js -> vendor/builtin_plugins.ts
@@ -60,22 +60,23 @@ FRIDA_PY=$(head -1 "$(command -v frida)" | sed 's/^#!//; s/ .*//')
 "$FRIDA_PY" gen_menu_assets.py "$MODS/UniversalMenu.ts" "$OUT/assets/menu"
 
 echo "== seed files (unpacked to /sdcard/vrfrida on first run)"
-# LEAN=1 (release.sh): public download, so no plugins / sounds inside; the headset gets them from vrfrida.py --sync
+# sounds are never bundled (personal music library): the headset gets them from vrfrida.py --sync or the Sounds tab import
+# LEAN=1 (release.sh): public download, so no plugins inside either
 cp "$MODS"/patterns/*.png "$OUT/assets/seed/patterns/" 2>/dev/null || true
 if [ -z "${LEAN:-}" ]; then
     find "$MODS/imgui_plugins" -maxdepth 1 -type f \( -name '*.js' -o -name '*.txt' -o -name '*.png' \) -exec cp {} "$OUT/assets/seed/plugins/" \;
-    find "$MODS/sounds" -maxdepth 1 -type f -exec cp {} "$OUT/assets/seed/sounds/" \;
 fi
 
 echo "== resources"
 "$BT/aapt2" compile --dir res -o "$OUT/res.zip"
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -A "$OUT/assets" -o "$OUT/base.apk" \
     "$OUT/res.zip" --java "$OUT/gen" --min-sdk-version 29 --target-sdk-version 34 \
-    --version-code "$(cat version.txt 2>/dev/null || echo 1)" --version-name "$(cat version.txt 2>/dev/null || echo 1)" --replace-version -0 wav -0 mp3
+    --version-code "$(cat version.txt 2>/dev/null || echo 1)" --version-name "$(cat version.txt 2>/dev/null || echo 1)${BETA:+-beta}" --replace-version -0 wav -0 mp3
 
 echo "== java"
 # version + update repo: version.txt (bumped by release.sh), update_repo.txt (owner/repo, empty = no default)
 VERSION=$(cat version.txt 2>/dev/null || echo 1)
+BETA=$([ -n "${BETA:-}" ] && echo true || echo false)   # BETA=1 (release.sh --beta): defaults the app to the beta update channel
 UPDATE_REPO=$(cat update_repo.txt 2>/dev/null | tr -d '[:space:]' || true)
 # plugin store: store_repo.txt (owner/repo of universalmenu-store), uploads go to the chat_server Worker (CHAT_URL in the menu)
 STORE_REPO=$(cat store_repo.txt 2>/dev/null | tr -d '[:space:]' || true)
@@ -83,7 +84,7 @@ STORE_UPLOAD=$(grep -oE '^const CHAT_URL *= *"[^"]*"' "$MODS/UniversalMenu.ts" |
 mkdir -p "$OUT/gen/dev/vrfrida"
 cat > "$OUT/gen/dev/vrfrida/BuildInfo.java" <<JAVA
 package dev.vrfrida;
-final class BuildInfo { static final String UPDATE_REPO = "$UPDATE_REPO"; static final int VERSION = $VERSION;
+final class BuildInfo { static final String UPDATE_REPO = "$UPDATE_REPO"; static final int VERSION = $VERSION; static final boolean BETA = $BETA;
     static final String STORE_REPO = "$STORE_REPO"; static final String STORE_UPLOAD = "$STORE_UPLOAD"; }
 JAVA
 # apksig (Google's apksigner library) signs patched games on the headset

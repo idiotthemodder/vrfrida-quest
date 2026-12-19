@@ -32,6 +32,8 @@ import java.util.TimeZone;
  * ("v7" or "7"), the asset vrfrida.apk is the new app (must be signed with the same key as this install, checked before
  * installing), an optional asset menu.js replaces /sdcard/vrfrida/menu.js when it is newer than the local file.
  * The repo has to be public (the app has no GitHub token). questapp/release.sh makes the releases.
+ * Beta channel: GitHub pre-releases ("v18-beta", release.sh --beta) are offered only to installs with beta updates on.
+ * Betas share the stable version counter, so the next stable release is always newer than any earlier beta.
  */
 final class Updater {
     static final String ACTION_RESULT = "dev.vrfrida.SELF_UPDATE_RESULT";
@@ -48,6 +50,9 @@ final class Updater {
 
     static String repo(Context c) { return Settings.prefs(c).getString("updateRepo", BuildInfo.UPDATE_REPO).trim(); }
     static void setRepo(Context c, String r) { Settings.prefs(c).edit().putString("updateRepo", r.trim()).apply(); }
+    /** beta channel on: a beta build defaults to it so a tester keeps getting betas */
+    static boolean beta(Context c) { return Settings.prefs(c).getBoolean("betaUpdates", BuildInfo.BETA); }
+    static void setBeta(Context c, boolean on) { Settings.prefs(c).edit().putBoolean("betaUpdates", on).apply(); }
     static boolean validRepo(String r) { return r.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"); }
 
     long installedVersion() {
@@ -67,9 +72,17 @@ final class Updater {
         return c;
     }
 
-    /** background thread. null = no release / error (logged) */
-    Release latest(String repo) {
+    /** background thread. null = no release / error (logged). beta: the newest release with an apk, pre-releases included */
+    Release latest(String repo, boolean beta) {
         if (!validRepo(repo)) { log.log("update repo must look like owner/name (got \"" + repo + "\")"); return null; }
+        if (beta) {
+            java.util.List<Release> all = history(repo, 20);
+            if (all == null) return null;
+            Release best = null;
+            for (Release r : all) if (r.apkUrl != null && (best == null || r.version > best.version)) best = r;
+            if (best == null) log.log("no releases with vrfrida.apk in github.com/" + repo);
+            return best;
+        }
         try {
             HttpURLConnection c = open("https://api.github.com/repos/" + repo + "/releases/latest");
             int code = c.getResponseCode();
@@ -105,8 +118,9 @@ final class Updater {
     static Release parse(JSONObject o) throws Exception {
         Release r = new Release();
         r.tag = o.optString("tag_name", "");
-        String digits = r.tag.replaceAll("[^0-9]", "");
-        r.version = digits.isEmpty() ? 0 : Integer.parseInt(digits.length() > 9 ? digits.substring(0, 9) : digits);
+        // first number only: "v18-beta2" is version 18 (all digits would read 182)
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d{1,9}").matcher(r.tag);
+        r.version = m.find() ? Integer.parseInt(m.group()) : 0;
         r.notes = o.optString("body", "").trim();
         r.published = parseTime(o.optString("published_at", ""));
         JSONArray as = o.optJSONArray("assets");
@@ -132,11 +146,11 @@ final class Updater {
     Release check(boolean quiet) {
         String repo = repo(act);
         if (repo.isEmpty()) { if (!quiet) log.log("no update repo set (Updates tab)"); return null; }
-        Release r = latest(repo);
+        Release r = latest(repo, beta(act));
         if (r == null) return null;
         long have = installedVersion();
         if (r.version > have && r.apkUrl != null) {
-            log.log("update available: " + r.tag + " (you have version " + have + "). Press Update on the Updates tab");
+            log.log((r.prerelease ? "beta " : "") + "update available: " + r.tag + " (you have version " + have + "). Press Update on the Updates tab");
             if (!r.notes.isEmpty()) log.log("  " + r.notes.replace("\n", "\n  "));
             return r;
         }
