@@ -106,6 +106,23 @@ final class AppBgView extends View {
                 }
                 break;
             }
+            case "material": {    // M3 Expressive shapes (cookie, clover, flower, burst...) drifting, turning and morphing
+                float m = Math.min(w, h);
+                int[] cols = {primaryContainer, tertiary, secondary, primary};
+                for (int i = 0; i < SHAPES.length; i++) {
+                    float[] o = SHAPES[i];
+                    float cx = w * o[0] + m * 0.05f * (float) Math.sin(t * 0.13 + i * 1.9) + ox * (1 + i * 0.4f);
+                    float cy = h * o[1] + m * 0.05f * (float) Math.cos(t * 0.11 + i * 2.7) + oy * (1 + i * 0.4f);
+                    float r = m * o[2] * (1 + 0.04f * (float) Math.sin(t * 0.6 + i));
+                    // morph shape i -> shape i+1 and back, slowly, each at its own pace
+                    float k = 0.5f - 0.5f * (float) Math.cos(t * 0.35 * (0.7 + 0.15 * i) + i);
+                    shapePath(path, cx, cy, r, SHAPE_N[i % SHAPE_N.length], SHAPE_A[i % SHAPE_A.length],
+                            SHAPE_N[(i + 1) % SHAPE_N.length], SHAPE_A[(i + 1) % SHAPE_A.length], k, t * 9 * (i % 2 == 0 ? 1 : -1) * (0.6f + i * 0.1f));
+                    p.setColor(alpha(cols[i % cols.length], s * (light == 1 ? 0.38f : 0.68f) * (0.7f + 0.3f * (1 - o[2]))));
+                    c.drawPath(path, p);
+                }
+                break;
+            }
             case "stars": drawStars(c, w, h, t, ox, oy, 0.9f * s, d); break;
             case "spiral": {      // the menu's Spiral Rings feel: rings breathing out of a point
                 float cx = w * 0.6f + ox * 2, cy = h * 0.5f + oy * 2, step = 44 * d, max = 26 * step;
@@ -209,6 +226,24 @@ final class AppBgView extends View {
     }
 
     /** twinkling stars drifting upward, nearer ones faster, bigger and more parallax */
+    // material: {x, y, size} of each shape, and the shape families as polar waves r = 1 + a*cos(n*theta)
+    static final float[][] SHAPES = {{0.12f, 0.2f, 0.34f}, {0.85f, 0.15f, 0.22f}, {0.7f, 0.78f, 0.38f}, {0.3f, 0.85f, 0.18f}, {0.5f, 0.45f, 0.12f}, {0.95f, 0.55f, 0.16f}, {0.05f, 0.6f, 0.14f}};
+    static final int[] SHAPE_N = {9, 4, 6, 12, 5, 8, 3};                       // cookie9, clover, flower, burst, pentagon, sunny, triangle
+    static final float[] SHAPE_A = {0.08f, 0.2f, 0.13f, 0.05f, 0.09f, 0.06f, 0.12f};
+
+    /** a closed polar shape blended between two waves (k 0..1), rotated by rot degrees */
+    static void shapePath(Path path, float cx, float cy, float r, int n1, float a1, int n2, float a2, float k, float rot) {
+        path.reset();
+        for (int deg = 0; deg <= 360; deg += 2) {
+            double th = Math.toRadians(deg);
+            double rr = r * ((1 - k) * (1 + a1 * Math.cos(n1 * th)) + k * (1 + a2 * Math.cos(n2 * th))) / (1 + Math.max(a1, a2));
+            double ang = th + Math.toRadians(rot);
+            float x = cx + (float) (Math.cos(ang) * rr), y = cy + (float) (Math.sin(ang) * rr);
+            if (deg == 0) path.moveTo(x, y); else path.lineTo(x, y);
+        }
+        path.close();
+    }
+
     void drawStars(Canvas c, float w, float h, float t, float ox, float oy, float a, float d) {
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);

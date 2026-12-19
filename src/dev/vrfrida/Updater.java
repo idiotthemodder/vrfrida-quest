@@ -33,7 +33,8 @@ import java.util.TimeZone;
  * installing), an optional asset menu.js replaces /sdcard/vrfrida/menu.js when it is newer than the local file.
  * The repo has to be public (the app has no GitHub token). questapp/release.sh makes the releases.
  * Beta channel: GitHub pre-releases ("v18-beta", release.sh --beta) are offered only to installs with beta updates on.
- * Betas share the stable version counter, so the next stable release is always newer than any earlier beta.
+ * versionCode = N*100 + beta number for "vN-betaB", N*100 + 99 for stable "vN", so v18-beta2 < v18 < v19-beta1.
+ * A tag whose first number is >= 1000 is a raw versionCode (v1802-beta2: read right by v18-beta1, which only knew "first number").
  */
 final class Updater {
     static final String ACTION_RESULT = "dev.vrfrida.SELF_UPDATE_RESULT";
@@ -54,6 +55,10 @@ final class Updater {
     static boolean beta(Context c) { return Settings.prefs(c).getBoolean("betaUpdates", BuildInfo.BETA); }
     static void setBeta(Context c, boolean on) { Settings.prefs(c).edit().putBoolean("betaUpdates", on).apply(); }
     static boolean validRepo(String r) { return r.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"); }
+
+    String installedName() {
+        try { return act.getPackageManager().getPackageInfo(act.getPackageName(), 0).versionName; } catch (Exception e) { return "?"; }
+    }
 
     long installedVersion() {
         try {
@@ -117,10 +122,10 @@ final class Updater {
 
     static Release parse(JSONObject o) throws Exception {
         Release r = new Release();
-        r.tag = o.optString("tag_name", "");
-        // first number only: "v18-beta2" is version 18 (all digits would read 182)
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d{1,9}").matcher(r.tag);
-        r.version = m.find() ? Integer.parseInt(m.group()) : 0;
+        r.version = versionCode(o.optString("tag_name", ""));
+        // shown as the release title ("v18 beta-2"), the tag only when there is no title
+        String name = o.optString("name", "").replaceFirst("(?i)^vrfrida\\s+", "").trim();
+        r.tag = name.isEmpty() ? o.optString("tag_name", "") : name;
         r.notes = o.optString("body", "").trim();
         r.published = parseTime(o.optString("published_at", ""));
         JSONArray as = o.optJSONArray("assets");
@@ -132,6 +137,16 @@ final class Updater {
         }
         r.prerelease = o.optBoolean("prerelease");
         return r;
+    }
+
+    /** tag -> versionCode (see the class comment) */
+    static int versionCode(String tag) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{1,9})(?:\\D*?beta[-_ ]?(\\d*))?", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(tag);
+        if (!m.find()) return 0;
+        int n = Integer.parseInt(m.group(1));
+        if (n >= 1000) return n;
+        if (m.group(2) == null) return n * 100 + 99;
+        return n * 100 + (m.group(2).isEmpty() ? 1 : Math.min(98, Integer.parseInt(m.group(2))));
     }
 
     static long parseTime(String iso) {

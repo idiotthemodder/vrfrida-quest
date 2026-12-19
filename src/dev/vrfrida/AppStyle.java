@@ -31,11 +31,11 @@ final class AppStyle {
     static final String[] FONTS = {"sans-serif", "sans-serif-condensed", "serif", "monospace", "sans-serif-light"};
     static final String[] FONT_LABELS = {"Sans", "Condensed", "Serif", "Mono", "Light"};
 
-    static final String[] BGS = {"off", "ribbons", "stars", "aurora", "blobs", "particles", "waves", "spiral", "grid", "menu"};
-    static final String[] BG_LABELS = {"Off (flat)", "Aurora", "Stars", "Glow", "Blobs", "Particles", "Waves", "Spiral", "Synthwave grid", "Synced menu background"};
+    static final String[] BGS = {"material", "off", "ribbons", "stars", "aurora", "blobs", "particles", "waves", "spiral", "grid", "menu"};
+    static final String[] BG_LABELS = {"Material shapes (new)", "Off (flat)", "Aurora", "Stars", "Glow", "Blobs", "Particles", "Waves", "Spiral", "Synthwave grid", "Synced menu background"};
 
-    static final String[] PACKS = {"soft", "glass", "wood", "minimal", "scifi", "bubble", "retro"};
-    static final String[] PACK_LABELS = {"Soft (marimba)", "Glass (bells)", "Wood (plucked)", "Minimal (quiet taps)", "Sci-fi", "Bubble", "Retro (8-bit)"};
+    static final String[] PACKS = {"material", "soft", "glass", "wood", "minimal", "scifi", "bubble", "retro"};
+    static final String[] PACK_LABELS = {"Material (new)", "Soft (marimba)", "Glass (bells)", "Wood (plucked)", "Minimal (quiet taps)", "Sci-fi", "Bubble", "Retro (8-bit)"};
 
     static final String[] CURSORS = {"off", "dot", "ring", "crosshair", "arrow", "reticle", "diamond"};
     static final String[] CURSOR_LABELS = {"Off (Quest pointer only)", "Dot", "Ring", "Crosshair", "Arrow", "Reticle", "Diamond"};
@@ -68,7 +68,7 @@ final class AppStyle {
     float uiScale() { return (float) clamp(o.optDouble("uiScale", 1), 0.7, 1.5); }
     float corners() { return (float) clamp(o.optDouble("corners", 1), 0, 2.5); }
     String font() { return pick(FONTS, "font", "sans-serif"); }
-    String bg() { return pick(BGS, "appBg", "ribbons"); }
+    String bg() { return pick(BGS, "appBg", "material"); }
     float bgStrength() { return (float) clamp(o.optDouble("bgStrength", 0.55), 0, 1); }
     float bgSpeed() { return (float) clamp(o.optDouble("bgSpeed", 1), 0.1, 3); }
     boolean bgAnimate() { return o.optBoolean("animate", true); }
@@ -76,7 +76,7 @@ final class AppStyle {
     float motionSpeed() { return (float) clamp(o.optDouble("motionSpeed", 1), 0.3, 3); }
     boolean sfx() { return o.optBoolean("sfx", true); }
     float sfxVol() { return (float) clamp(o.optDouble("sfxVol", 0.35), 0, 1); }
-    String sfxPack() { return pick(PACKS, "sfxPack", "soft"); }
+    String sfxPack() { return pick(PACKS, "sfxPack", "material"); }
     boolean sfxHover() { return o.optBoolean("sfxHover", false); }
     String cursor() { return pick(CURSORS, "cursor", "ring"); }
     int cursorSize() { return (int) clamp(o.optInt("cursorSize", 20), 8, 48); }
@@ -91,6 +91,9 @@ final class AppStyle {
         if (medium && f.equals("sans-serif-light")) return Typeface.create("sans-serif", Typeface.NORMAL);
         return Typeface.create(f, medium ? Typeface.BOLD : Typeface.NORMAL);
     }
+
+    /** M3 Expressive "emphasized" type: the same family one weight up (bold for medium roles) */
+    Typeface emphasized() { return Typeface.create(Typeface.create(font().equals("sans-serif-light") ? "sans-serif" : font(), Typeface.NORMAL), 700, false); }
 
     void put(String k, Object v) { try { o.put(k, v); } catch (Exception ignored) {} }
 

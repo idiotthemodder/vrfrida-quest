@@ -67,16 +67,21 @@ if [ -z "${LEAN:-}" ]; then
     find "$MODS/imgui_plugins" -maxdepth 1 -type f \( -name '*.js' -o -name '*.txt' -o -name '*.png' \) -exec cp {} "$OUT/assets/seed/plugins/" \;
 fi
 
+VERSION=$(cat version.txt 2>/dev/null || echo 1)
+# BETA=<n> (release.sh --beta): beta n of version N, defaults the app to the beta update channel
+# versionCode = N*100 + n for a beta, N*100 + 99 for stable (Updater.versionCode reads tags the same way)
+BETA_N=${BETA:-}
+BETA=$([ -n "$BETA_N" ] && echo true || echo false)
+VERSION_CODE=$(( VERSION * 100 + ${BETA_N:-99} ))
+VERSION_NAME="$VERSION${BETA_N:+ beta-$BETA_N}"
 echo "== resources"
 "$BT/aapt2" compile --dir res -o "$OUT/res.zip"
 "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml -A "$OUT/assets" -o "$OUT/base.apk" \
     "$OUT/res.zip" --java "$OUT/gen" --min-sdk-version 29 --target-sdk-version 34 \
-    --version-code "$(cat version.txt 2>/dev/null || echo 1)" --version-name "$(cat version.txt 2>/dev/null || echo 1)${BETA:+-beta}" --replace-version -0 wav -0 mp3
+    --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" --replace-version -0 wav -0 mp3
 
 echo "== java"
 # version + update repo: version.txt (bumped by release.sh), update_repo.txt (owner/repo, empty = no default)
-VERSION=$(cat version.txt 2>/dev/null || echo 1)
-BETA=$([ -n "${BETA:-}" ] && echo true || echo false)   # BETA=1 (release.sh --beta): defaults the app to the beta update channel
 UPDATE_REPO=$(cat update_repo.txt 2>/dev/null | tr -d '[:space:]' || true)
 # plugin store: store_repo.txt (owner/repo of universalmenu-store), uploads go to the chat_server Worker (CHAT_URL in the menu)
 STORE_REPO=$(cat store_repo.txt 2>/dev/null | tr -d '[:space:]' || true)

@@ -139,6 +139,13 @@ public class MainActivity extends Activity {
         appLook = MenuCfg.parse(look, dev.vrfrida.Settings.prefs(this).getString("applook", "{}"));
         globalCfg = MenuCfg.parse(look, dev.vrfrida.Settings.globalLook(this));
         st = new AppStyle(appLook.root);
+        String introBg = null, introPack = null;
+        if (!dev.vrfrida.Settings.prefs(this).getBoolean("m3xIntro", false)) {
+            introBg = st.bg(); introPack = st.sfxPack();
+            st.put("appBg", "material"); st.put("sfxPack", "material");
+            dev.vrfrida.Settings.prefs(this).edit().putBoolean("m3xIntro", true).apply();
+            appLookChanged(false);
+        }
         sfx = new UiSfx(this);
         uxpKey = uxpSignature();
         buildHost();
@@ -146,6 +153,12 @@ public class MainActivity extends Activity {
         if (b == null && !st.boot().equals("off")) showBoot(true);
         else configureSfx(false);
         bg.execute(() -> { try { startup(); } finally { ui.post(this::bootReady); } });
+        if (introBg != null && !(introBg.equals("material") && introPack.equals("material"))) {
+            final String ob = introBg, op = introPack;
+            ui.postDelayed(() -> snack("New: Material shapes background + Material sounds", "Undo", () -> {
+                st.put("appBg", ob); st.put("sfxPack", op); styleChanged(true);
+            }), 3500);
+        }
     }
 
     @Override protected void onResume() {
@@ -456,9 +469,18 @@ public class MainActivity extends Activity {
             boolean ok = false;
             try { j.run(g); ok = true; }
             catch (Throwable e) { log("error: " + e); }
-            finally { boolean fok = ok; if (!(ok && keepBusy)) ui.post(() -> setBusy(false)); ui.post(() -> sfx.play(fok ? "success" : "error")); refreshStatus(); }
+            finally {
+                boolean fok = ok;
+                if (!(ok && keepBusy)) ui.post(() -> setBusy(false));
+                ui.post(() -> sfx.play(fok ? "success" : "error"));
+                if (fok) snack(cap(what) + " done  ·  " + g.label, null, null);
+                else snack(cap(what) + " failed  ·  " + g.label, "View log", () -> goTab(4));
+                refreshStatus();
+            }
         }));
     }
+
+    static String cap(String s) { return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1); }
 
     // ---------------------------------------------------------------- native libs (root)
     static final int REQ_PICK_LIB = 4712;
@@ -528,11 +550,11 @@ public class MainActivity extends Activity {
     }
 
     void showSoundList(List<File> found, File sd) {
-        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this).setTitle("Add sounds");
+        M3Dialog b = new M3Dialog().title("Add sounds");
         if (found.isEmpty()) {
-            b.setMessage("No audio files found on the headset (mp3 / ogg / wav / m4a / flac...).\n\nPut some in the Download or Music folder (browser download, SideQuest, USB), or look with the system file picker.")
-             .setPositiveButton("System picker", (d, w) -> systemSoundPicker())
-             .setNegativeButton("Close", null).show();
+            b.message("No audio files found on the headset (mp3 / ogg / wav / m4a / flac...).\n\nPut some in the Download or Music folder (browser download, SideQuest, USB), or look with the system file picker.")
+             .positive("System picker", (d, w) -> systemSoundPicker())
+             .negative("Close", null).show();
             return;
         }
         String[] labels = new String[found.size()];
@@ -542,8 +564,8 @@ public class MainActivity extends Activity {
             labels[k] = f.getName() + "   (" + f.getParent().replace(root, "").replace(sd.getPath(), "") + ", " + Math.max(1, f.length() / 1024) + " KB)";
         }
         boolean[] on = new boolean[labels.length];
-        b.setMultiChoiceItems(labels, on, (d, k, v) -> on[k] = v)
-         .setPositiveButton("Add", (d, w) -> {
+        b.multiChoice(labels, on, (d, k, v) -> on[k] = v)
+         .positive("Add", (d, w) -> {
              List<File> pick = new ArrayList<>();
              for (int k = 0; k < on.length; k++) if (on[k]) pick.add(found.get(k));
              if (pick.isEmpty()) return;
@@ -557,8 +579,8 @@ public class MainActivity extends Activity {
                  ui.post(this::rebuild);
              });
          })
-         .setNeutralButton("System picker", (d, w) -> systemSoundPicker())
-         .setNegativeButton("Cancel", null).show();
+         .neutral("System picker", (d, w) -> systemSoundPicker())
+         .negative("Cancel", null).show();
     }
 
     /** fallback: the system picker, showing every file type (importSound checks the extension) */
@@ -637,11 +659,10 @@ public class MainActivity extends Activity {
         list.setPadding(dp(16), dp(8), dp(16), dp(8));
         ScrollView sv = new ScrollView(this);
         sv.addView(list);
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this)
-                .setTitle("Sounds (" + soundCount() + ")")
-                .setView(sv)
-                .setPositiveButton("Done", null)
-                .create();
+        M3Dialog dlg = new M3Dialog()
+                .title("Sounds (" + soundCount() + ")")
+                .view(sv)
+                .positive("Done", null);
         Runnable[] fill = new Runnable[1];
         fill[0] = () -> {
             list.removeAllViews();
@@ -660,13 +681,13 @@ public class MainActivity extends Activity {
                 r.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
                 r.addView(button("Play", false, v -> playPreview(f), false));
                 r.addView(button("Rename", false, v -> renameSound(f, () -> { changed[0] = true; fill[0].run(); }), false));
-                r.addView(dangerButton("Delete", v -> new android.app.AlertDialog.Builder(this)
-                        .setMessage("Delete " + f.getName() + "?\n\nIt's removed from every game on the next push. The original file you picked stays where it was.")
-                        .setPositiveButton("Delete", (x, w) -> { stopPreview(); if (f.delete()) { changed[0] = true; log("deleted sound " + f.getName()); } fill[0].run(); })
-                        .setNegativeButton("Cancel", null).show()));
+                r.addView(dangerButton("Delete", v -> new M3Dialog()
+                        .message("Delete " + f.getName() + "?\n\nIt's removed from every game on the next push. The original file you picked stays where it was.")
+                        .positive("Delete", (x, w) -> { stopPreview(); if (f.delete()) { changed[0] = true; log("deleted sound " + f.getName()); } fill[0].run(); })
+                        .negative("Cancel", null).show()));
                 list.addView(r);
             }
-            dlg.setTitle("Sounds (" + fs.size() + ", " + DeviceInfo.mb(total) + ")");
+            dlg.title("Sounds (" + fs.size() + ", " + DeviceInfo.mb(total) + ")");
         };
         fill[0].run();
         dlg.setOnDismissListener(x -> {
@@ -691,7 +712,7 @@ public class MainActivity extends Activity {
         list.setPadding(dp(16), dp(8), dp(16), dp(8));
         ScrollView sv = new ScrollView(this);
         sv.addView(list);
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this).setTitle("Fonts").setView(sv).setPositiveButton("Done", null).create();
+        M3Dialog dlg = new M3Dialog().title("Fonts").view(sv).positive("Done", null);
         Runnable[] fill = new Runnable[1];
         fill[0] = () -> {
             list.removeAllViews();
@@ -712,19 +733,19 @@ public class MainActivity extends Activity {
                 names.addView(n);
                 names.addView(text(Math.max(1, f.length() / 1024) + " KB", 12, col("TextDisabled")));
                 r.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
-                r.addView(dangerButton("Delete", v -> new android.app.AlertDialog.Builder(this)
-                        .setMessage("Delete " + f.getName() + "?\n\n" + (rootOk ? "It's removed from the library and from every game's menu fonts folder."
+                r.addView(dangerButton("Delete", v -> new M3Dialog()
+                        .message("Delete " + f.getName() + "?\n\n" + (rootOk ? "It's removed from the library and from every game's menu fonts folder."
                                 : "No root: only the library copy is removed. Games that already have it keep theirs (and the menu may share it back)."))
-                        .setPositiveButton("Delete", (x, w) -> io.execute(() -> {
+                        .positive("Delete", (x, w) -> io.execute(() -> {
                             if (rootOk) Root.sh("rm -f /data/media/0/Android/data/*/files/imgui_plugins/fonts/" + Root.q(f.getName()));
                             boolean ok = f.delete();
                             log((ok ? "deleted font " : "couldn't delete font ") + f.getName());
                             ui.post(fill[0]);
                         }))
-                        .setNegativeButton("Cancel", null).show()));
+                        .negative("Cancel", null).show()));
                 list.addView(r);
             }
-            dlg.setTitle("Fonts (" + fs.size() + ", " + DeviceInfo.mb(total) + ")");
+            dlg.title("Fonts (" + fs.size() + ", " + DeviceInfo.mb(total) + ")");
         };
         fill[0].run();
         dlg.setOnDismissListener(x -> ui.post(this::rebuild));
@@ -737,7 +758,7 @@ public class MainActivity extends Activity {
         t.setPadding(dp(20), dp(12), dp(20), dp(12));
         ScrollView sv = new ScrollView(this);
         sv.addView(t);
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(this).setTitle("What's new in your plugins").setView(sv).setPositiveButton("OK", null).create();
+        M3Dialog dlg = new M3Dialog().title("What's new in your plugins").view(sv).positive("OK", null);
         dlg.show();
         if (dlg.getWindow() != null) dlg.getWindow().setLayout(dp(900), -2);
     }
@@ -748,8 +769,8 @@ public class MainActivity extends Activity {
         e.setText(name.substring(0, name.lastIndexOf('.')));
         e.setSingleLine(true);
         e.setSelectAllOnFocus(true);
-        new android.app.AlertDialog.Builder(this).setTitle("Rename").setView(e)
-                .setPositiveButton("Rename", (d, w) -> {
+        new M3Dialog().title("Rename").view(e)
+                .positive("Rename", (d, w) -> {
                     String n = e.getText().toString().replaceAll("[/\\\\:*?\"<>|]", "_").trim();
                     if (n.isEmpty()) return;
                     File to = new File(f.getParentFile(), n + ext);
@@ -758,7 +779,7 @@ public class MainActivity extends Activity {
                     if (f.renameTo(to)) log("renamed " + name + " -> " + to.getName()); else log("couldn't rename " + name);
                     after.run();
                 })
-                .setNegativeButton("Cancel", null).show();
+                .negative("Cancel", null).show();
     }
 
     static int soundCount() {
@@ -845,13 +866,13 @@ public class MainActivity extends Activity {
             ui.post(() -> noRoot.install(pkg, apks, !update));
         }, true);
         if (noRoot.signedByUs(target.ai.packageName)) { go.run(); return; }
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("Patch " + target.label + "?")
-                .setMessage("The patched game has a different signature, so after patching the store copy is uninstalled first.\n\n" +
+        new M3Dialog()
+                .title("Patch " + target.label + "?")
+                .message("The patched game has a different signature, so after patching the store copy is uninstalled first.\n\n" +
                         "Android deletes the game's local data with it (offline progress, settings). Anything saved to your account online stays. " +
                         "The OBB folder is moved aside and put back.\n\nA store update later replaces the patched game: just patch again.")
-                .setPositiveButton("Patch", (dl, w) -> go.run())
-                .setNegativeButton("Cancel", null)
+                .positive("Patch", (dl, w) -> go.run())
+                .negative("Cancel", null)
                 .show();
     }
 
@@ -877,7 +898,8 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         if (Updater.repo(this).isEmpty() || now - sp.getLong("updateCheckedAt", 0) < 6 * 3600_000L) return;
         sp.edit().putLong("updateCheckedAt", now).apply();
-        new Thread(() -> { Updater.Release r = updater.check(true); if (r != null) ui.post(() -> { update = r; if (tab == TAB_UPDATES) rebuild(); }); }).start();
+        new Thread(() -> { Updater.Release r = updater.check(true); if (r != null) ui.post(() -> { update = r; if (tab == TAB_UPDATES) rebuild();
+            snack((r.prerelease ? "Beta " : "Update ") + r.tag + " is out", "Update", this::installUpdate); }); }).start();
     }
 
     void checkUpdate() {
@@ -918,8 +940,8 @@ public class MainActivity extends Activity {
         card.setBackground(st.glass() ? glassFill(0, 14) : rr(update != null ? m3("primaryContainer") : m3("surfaceContainerHigh"), 28));
         card.setPadding(dp(24), dp(20), dp(24), dp(20));
         int ink = update != null && !st.glass() ? m3("onPrimaryContainer") : m3("onSurface");
-        card.addView(text(update != null ? "Update available: " + update.tag : "You're on version " + have, 22, ink));
-        TextView sub = text(update != null ? "you have version " + have + (update.apkSize > 0 ? "  ·  " + (update.apkSize / 1048576) + " MB download" : "")
+        card.addView(type(update != null ? "Update available: " + update.tag : "You're on v" + updater.installedName(), "headlineSmall", ink));
+        TextView sub = text(update != null ? "you have v" + updater.installedName() + (update.apkSize > 0 ? "  ·  " + (update.apkSize / 1048576) + " MB download" : "")
                 : "checks by itself every 6 hours", 13, update != null && !st.glass() ? m3("onPrimaryContainer") : m3("onSurfaceVariant"));
         sub.setPadding(0, dp(2), 0, dp(14));
         card.addView(sub);
@@ -939,8 +961,7 @@ public class MainActivity extends Activity {
             rc.setPadding(dp(20), dp(14), dp(20), dp(16));
             LinearLayout top = hbox();
             top.setGravity(Gravity.CENTER_VERTICAL);
-            TextView tg = text(rel.tag, 18, m3("onSurface"));
-            tg.setTypeface(medium());
+            TextView tg = type(rel.tag, "titleLarge", m3("onSurface"));
             top.addView(tg);
             boolean isNew = rel.version > have && (!rel.prerelease || Updater.beta(this));
             String badge = rel.version == have ? "INSTALLED" : isNew ? "NEW" : null;
@@ -1263,12 +1284,10 @@ public class MainActivity extends Activity {
     TextView button(String label, boolean primary, View.OnClickListener l, boolean action) {
         int bg = primary ? m3("primary") : m3("secondaryContainer"), fg = primary ? m3("onPrimary") : m3("onSecondaryContainer");
         if (st.glass() && !primary) fg = m3("onSurface");
-        TextView b = text(label, 14, fg);
+        TextView b = type(label, "labelLarge", fg);
         b.setGravity(Gravity.CENTER);
         b.setMinHeight(dp(44));
         b.setPadding(dp(20), dp(10), dp(20), dp(10));
-        b.setTypeface(medium());
-        b.setLetterSpacing(0.01f);
         b.setBackground(ripple(st.glass() ? glassFill(primary ? bg : 0, 22) : rr(bg, 22), fg));
         b.setOnClickListener(v -> { if (l != null) l.onClick(v); if (!sfx.playedWithin(80)) sfx.play("click"); });   // a handler's own sound wins
         pressMotion(b);
@@ -1304,9 +1323,7 @@ public class MainActivity extends Activity {
 
     /** M3 section header: title-small in primary */
     View section(String title) {
-        TextView t = text(title, 14, m3("primary"));
-        t.setTypeface(medium());
-        t.setLetterSpacing(0.01f);
+        TextView t = type(title, "titleSmall", m3("primary"));
         t.setPadding(dp(4), dp(20), 0, dp(6));
         return t;
     }
@@ -1318,7 +1335,7 @@ public class MainActivity extends Activity {
         r.setPadding(dp(20), Math.round(dp(6) * st.density()), dp(14), Math.round(dp(6) * st.density()));
         r.setMinimumHeight(Math.round(dp(60) * st.density()));
         r.setTag("row");
-        TextView l = text(label, 15, m3("onSurface"));
+        TextView l = type(label, "bodyLarge", m3("onSurface"));
         r.addView(l, lp(0, -2, 0.40f));
         r.addView(control, lp(0, -2, 0.60f));
         LinearLayout.LayoutParams p = lp(-1, -2, 0);
@@ -1468,10 +1485,9 @@ public class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setPadding(dp(8), dp(4), dp(4), dp(12));
         LinearLayout tt = vbox();
-        TextView name = text(GROUPS[group(tab)], 30, m3("onSurface"));
-        name.setLetterSpacing(-0.01f);
+        TextView name = type(GROUPS[group(tab)], "headlineLarge", m3("onSurface"));
         tt.addView(name);
-        statusView = text(status, 13, m3("onSurfaceVariant"));
+        statusView = type(status, "bodyMedium", m3("onSurfaceVariant"));
         statusView.setSingleLine(true);
         statusView.setEllipsize(android.text.TextUtils.TruncateAt.END);
         tt.addView(statusView);
@@ -1485,6 +1501,8 @@ public class MainActivity extends Activity {
             sp.setMargins(0, 0, dp(12), 0);
             t.addView(seg(names, cur, i -> goTab(pages[i])), sp);
         }
+        loadingView = new Widgets.Loading(this, m3("onPrimaryContainer"), m3("primaryContainer"));
+        t.addView(loadingView, lpGap(dp(44), dp(44), 0, 0, 0, dp(12), 0));
         // Refresh also picks up a new PC sync (logo, patterns, plugins) without restarting the app
         t.addView(withIcon(outlinedButton("Refresh", v -> {
             sfx.play("refresh");
@@ -1509,7 +1527,7 @@ public class MainActivity extends Activity {
             b.setPadding(dp(16), dp(9), dp(16), dp(9));
             if (on) { b.setCompoundDrawablesRelative(icon("check", b.getCurrentTextColor(), 18), null, null, null); b.setCompoundDrawablePadding(dp(6)); }
             GradientDrawable d = new GradientDrawable();
-            float l = first ? big : small, r = last ? big : small;
+            float l = first || on ? big : small, r = last || on ? big : small;
             d.setCornerRadii(new float[]{l, l, r, r, r, r, l, l});
             if (st.glass()) { d.setColor(on ? m3("primary") : (M3.luminance(m3("surface")) > 0.4 ? 0x14000000 : 0x1CFFFFFF)); }
             else { d.setColor(on ? m3("secondaryContainer") : 0); d.setStroke(Math.max(1, dp(1)), m3("outlineVariant")); }
@@ -1653,7 +1671,15 @@ public class MainActivity extends Activity {
         float p = progressValue;
         if (Float.isNaN(p) && (busy || storeLoading)) p = -1;
         topProgress.set(p);
+        if (loadingView != null) {
+            boolean on = !Float.isNaN(p);
+            if (on != (loadingView.getVisibility() == View.VISIBLE)) {
+                loadingView.setVisibility(on ? View.VISIBLE : View.GONE);
+                if (on && st.motion()) { loadingView.setScaleX(0.3f); loadingView.setScaleY(0.3f); loadingView.animate().scaleX(1f).scaleY(1f).setDuration(mt(420)).setInterpolator(spring()).start(); }
+            }
+        }
     }
+    Widgets.Loading loadingView;
 
     final class LinearProgress extends View {
         float value = Float.NaN;
@@ -1831,8 +1857,9 @@ public class MainActivity extends Activity {
 
         LinearLayout r1 = hbox();
         r1.setPadding(0, dp(8), 0, 0);
-        r1.addView(withIcon(button(rootOk ? "Launch + inject" : "Launch", true, v -> launchAndInject(), true), "play"), lpm(0, -2, 1.4f, 3));
-        if (rootOk) r1.addView(withIcon(button("Inject now", false, v -> injectNow(), true), "bolt"), lpm(0, -2, 1, 3));
+        r1.addView(splitButton(rootOk ? "Launch + inject" : "Launch", "play", v -> launchAndInject(),
+                rootOk ? new String[]{"Inject now (game already open)", "Unload menu"} : null, new String[]{"bolt", "stop"},
+                new Runnable[]{this::injectNow, () -> job("unload", g -> core.stopInjector(g.ai.packageName, true))}), lpm(0, -2, 1.6f, 3));
         if (rootOk) r1.addView(withIcon(dangerButton("Unload menu", v -> job("unload", g -> core.stopInjector(g.ai.packageName, true))), "stop"), lpm(0, -2, 1, 3));
         d.addView(r1);
         LinearLayout r2 = hbox();
@@ -2739,18 +2766,18 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- debug report upload
     void sendReport() {
         Game g = sel;
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("Send debug report?")
-                .setMessage("Uploads one text file to the vrfrida server and gives you a 6-letter code to post (Discord etc).\n\n"
+        new M3Dialog()
+                .title("Send debug report?")
+                .message("Uploads one text file to the vrfrida server and gives you a 6-letter code to post (Discord etc).\n\n"
                         + "It has: the Info tab (headset model, Android build, storage, permissions, your installed games count)"
                         + (g != null ? ", and for " + g.label + ": its version, patch state, crash report, game log and the recorded logcat" : "")
                         + ".\nGame logs can contain your in-game name or ids.\n\nOnly the vrfrida dev can open it with the code. It's deleted after 7 days.")
-                .setPositiveButton("Send", (d, w) -> job("send debug report", x -> {
+                .positive("Send", (d, w) -> job("send debug report", x -> {
                     String code = uploadReport(g);
                     log("debug report sent: code " + code + " (valid 7 days)");
                     ui.post(() -> showReportCode(code));
                 }, false))
-                .setNegativeButton("Cancel", null).show();
+                .negative("Cancel", null).show();
     }
 
     /** background thread */
@@ -2796,12 +2823,12 @@ public class MainActivity extends Activity {
         big.setLetterSpacing(0.2f);
         big.setTextIsSelectable(true);
         big.setPadding(dp(16), dp(20), dp(16), dp(8));
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("Debug report sent")
-                .setView(big)
-                .setMessage("Post this code to the vrfrida dev. It works for 7 days.")
-                .setPositiveButton("Copy code", (d, w) -> copyText("report code", code))
-                .setNegativeButton("Close", null).show();
+        new M3Dialog()
+                .title("Debug report sent")
+                .view(big)
+                .message("Post this code to the vrfrida dev. It works for 7 days.")
+                .positive("Copy code", (d, w) -> copyText("report code", code))
+                .negative("Close", null).show();
     }
 
     // ---------------------------------------------------------------- Logcat tab
@@ -3468,8 +3495,206 @@ public class MainActivity extends Activity {
     }
 
     void confirm(String title, String msg, String ok, Runnable go) {
-        new android.app.AlertDialog.Builder(this).setTitle(title).setMessage(msg)
-                .setPositiveButton(ok, (dl, w) -> go.run()).setNegativeButton("Cancel", null).show();
+        new M3Dialog().title(title).message(msg)
+                .positive(ok, (dl, w) -> go.run()).negative("Cancel", null).show();
+    }
+
+    // ================================================================ M3 type scale
+    /** role -> {size sp, weight (0 regular, 1 medium, 2 emphasized), letter spacing em} */
+    static final Map<String, float[]> TYPE = new java.util.HashMap<>();
+    static {
+        Object[][] t = {{"headlineLarge", 32, 2, -0.01f}, {"headlineMedium", 28, 2, 0}, {"headlineSmall", 24, 0, 0}, {"titleLarge", 22, 0, 0},
+                {"titleMedium", 16, 1, 0.01f}, {"titleSmall", 14, 1, 0.007f}, {"bodyLarge", 16, 0, 0.03f}, {"bodyMedium", 14, 0, 0.018f},
+                {"bodySmall", 12, 0, 0.03f}, {"labelLarge", 14, 1, 0.007f}, {"labelMedium", 12, 1, 0.04f}};
+        for (Object[] r : t) TYPE.put((String) r[0], new float[]{((Number) r[1]).floatValue(), ((Number) r[2]).floatValue(), ((Number) r[3]).floatValue()});
+    }
+
+    TextView type(CharSequence s, String role, int color) {
+        float[] r = TYPE.get(role);
+        TextView t = text(s, r[0], color);
+        if (r[1] == 1) t.setTypeface(medium()); else if (r[1] == 2) t.setTypeface(st.emphasized());
+        t.setLetterSpacing(r[2]);
+        return t;
+    }
+
+    // ================================================================ M3 dialog
+    /**
+     * replaces AlertDialog (Horizon draws it grey and square): surfaceContainerHigh card, 28dp corners, headline, body,
+     * content, buttons on the right (confirm filled, Delete in error colors, the rest text buttons). Chains like AlertDialog.Builder
+     */
+    final class M3Dialog extends android.app.Dialog {
+        final LinearLayout card = vbox(), headBox = vbox(), msgBox = vbox(), contentBox = vbox(), buttons = new LinearLayout(MainActivity.this);
+        View pos, neg, neu;
+
+        M3Dialog() {
+            super(MainActivity.this);
+            requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+            card.setBackground(st.glass() ? glassFill(0, 28) : rr(m3("surfaceContainerHigh"), 28));
+            card.setPadding(dp(24), dp(24), dp(24), dp(18));
+            card.setElevation(dp(6));
+            card.addView(headBox);
+            card.addView(msgBox);
+            card.addView(contentBox, lp(-1, -2, 1));
+            buttons.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            card.addView(buttons, lpGap(-1, -2, 0, 0, dp(20), 0, 0));
+            setContentView(card);
+            android.view.Window w = getWindow();
+            if (w != null) { w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); w.setLayout(dp(640), -2); w.setDimAmount(0.5f); }
+        }
+
+        M3Dialog title(CharSequence t) {
+            headBox.removeAllViews();
+            TextView h = type(t, "headlineSmall", m3("onSurface"));
+            h.setPadding(0, 0, 0, dp(16));
+            headBox.addView(h);
+            return this;
+        }
+        M3Dialog message(CharSequence t) {
+            msgBox.removeAllViews();
+            TextView m = type(t, "bodyMedium", m3("onSurfaceVariant"));
+            m.setLineSpacing(dp(2), 1f);
+            m.setTextIsSelectable(true);
+            m.setPadding(0, 0, 0, dp(8));
+            msgBox.addView(m);
+            return this;
+        }
+        M3Dialog view(View v) { contentBox.removeAllViews(); contentBox.addView(v, lp(-1, -2, 1)); return this; }
+
+        /** checkbox list (AlertDialog.setMultiChoiceItems) */
+        M3Dialog multiChoice(String[] labels, boolean[] on, android.content.DialogInterface.OnMultiChoiceClickListener l) {
+            LinearLayout list = vbox();
+            for (int i = 0; i < labels.length; i++) {
+                final int k = i;
+                list.addView(checkbox(on[k], labels[k], v -> { on[k] = v; l.onClick(this, k, v); }), lpGap(-1, -2, 0, 0, dp(2), 0, dp(2)));
+            }
+            ScrollView sv = new ScrollView(MainActivity.this);
+            sv.addView(list);
+            LinearLayout.LayoutParams p = lp(-1, -2, 1);
+            contentBox.removeAllViews();
+            contentBox.addView(sv, p);
+            if (getWindow() != null) getWindow().setLayout(dp(760), Math.min(dp(720), dp(200) + labels.length * dp(52)));
+            return this;
+        }
+
+        TextView dlgButton(String label, android.content.DialogInterface.OnClickListener l, int which, boolean confirm) {
+            View.OnClickListener go = v -> { if (l != null) l.onClick(this, which); dismiss(); };
+            if (confirm && (label.equals("Delete") || label.equals("Remove"))) return dangerButton(label, go);
+            if (confirm) return button(label, true, go, false);
+            TextView b = button(label, false, go, false);
+            b.setBackground(ripple(rr(0, 22), m3("primary")));
+            b.setTextColor(m3("primary"));
+            return b;
+        }
+        M3Dialog positive(String label, android.content.DialogInterface.OnClickListener l) { pos = dlgButton(label, l, BUTTON_POSITIVE, true); return this; }
+        M3Dialog negative(String label, android.content.DialogInterface.OnClickListener l) { neg = dlgButton(label, l, BUTTON_NEGATIVE, false); return this; }
+        M3Dialog neutral(String label, android.content.DialogInterface.OnClickListener l) { neu = dlgButton(label, l, BUTTON_NEUTRAL, false); return this; }
+
+        @Override public void show() {
+            buttons.removeAllViews();
+            if (neu != null) { buttons.addView(neu); buttons.addView(new View(MainActivity.this), lp(0, 1, 1)); }
+            if (neg != null) buttons.addView(neg, lpGap(-2, -2, 0, dp(8), 0, 0, 0));
+            if (pos != null) buttons.addView(pos, lpGap(-2, -2, 0, dp(8), 0, 0, 0));
+            super.show();
+            sfx.play("open");
+            if (st.motion()) {
+                card.setAlpha(0f); card.setScaleX(0.88f); card.setScaleY(0.88f); card.setTranslationY(dp(24));
+                card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0).setDuration(mt(420)).setInterpolator(spring()).start();
+            }
+        }
+    }
+
+    // ================================================================ M3 snackbar
+    View snackView;
+
+    /** M3 snackbar at the bottom (inverse colors), optional action; ui thread or not */
+    void snack(String msg, String action, Runnable act) {
+        ui.post(() -> {
+            if (host == null) return;
+            if (snackView != null) host.removeView(snackView);
+            LinearLayout b = new LinearLayout(this);
+            b.setGravity(Gravity.CENTER_VERTICAL);
+            b.setBackground(rr(m3("inverseSurface"), 14));
+            b.setElevation(dp(8));
+            b.setPadding(dp(20), dp(8), dp(8), dp(8));
+            b.setMinimumWidth(dp(360));
+            b.setMinimumHeight(dp(56));
+            TextView t = type(msg, "bodyMedium", m3("inverseOnSurface"));
+            t.setMaxWidth(dp(620));
+            b.addView(t, lpGap(0, -2, 1, 0, 0, dp(12), 0));
+            if (action != null) {
+                TextView a = type(action, "labelLarge", m3("inversePrimary"));
+                a.setPadding(dp(14), dp(10), dp(14), dp(10));
+                a.setBackground(ripple(rr(0, 20), m3("inversePrimary")));
+                a.setOnClickListener(v -> { hideSnack(b); if (act != null) act.run(); });
+                b.addView(a);
+            }
+            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            p.bottomMargin = dp(28);
+            host.addView(b, cursor != null ? host.indexOfChild(cursor) : host.getChildCount(), p);
+            snackView = b;
+            b.setAlpha(0f); b.setTranslationY(dp(40)); b.setScaleX(0.92f);
+            b.animate().alpha(1f).translationY(0).scaleX(1f).setDuration(mt(380)).setInterpolator(spring()).start();
+            sfx.play(action != null ? "notify" : "select");
+            ui.postDelayed(() -> hideSnack(b), action != null ? 7000 : 4000);
+        });
+    }
+
+    void hideSnack(View b) {
+        if (b.getParent() == null) return;
+        b.animate().alpha(0f).translationY(dp(30)).setDuration(mt(220)).withEndAction(() -> { if (host != null) host.removeView(b); if (snackView == b) snackView = null; }).start();
+    }
+
+    // ================================================================ M3 Expressive split button + menu
+    /** filled split button: the main action, and a chevron that opens an M3 menu of related actions */
+    View splitButton(String label, String iconName, View.OnClickListener main, String[] items, String[] icons, Runnable[] acts) {
+        LinearLayout g = new LinearLayout(this);
+        g.setGravity(Gravity.CENTER_VERTICAL);
+        float big = dp(22), small = dp(5);
+        TextView m = withIcon(button(label, true, main, true), iconName);
+        if (!st.glass()) m.setBackground(ripple(corners(m3("primary"), big, small), m3("onPrimary")));
+        g.addView(m, lp(0, -2, 1));
+        if (items != null && items.length > 0) {
+            TextView more = button("", true, null, true);
+            more.setCompoundDrawablesRelative(icon("expand", m3("onPrimary"), 22), null, null, null);
+            more.setPadding(dp(14), dp(10), dp(14), dp(10));
+            if (!st.glass()) more.setBackground(ripple(corners(m3("primary"), small, big), m3("onPrimary")));
+            more.setOnClickListener(v -> { sfx.play("open"); popupMenu(v, items, icons, acts); v.animate().rotation(180).setDuration(mt(300)).setInterpolator(spring()).start(); });
+            g.addView(more, lpGap(-2, -2, 0, dp(2), 0, 0, 0));
+        }
+        return g;
+    }
+
+    /** a pill with different left / right corner radii */
+    GradientDrawable corners(int color, float left, float right) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadii(new float[]{left, left, right, right, right, right, left, left});
+        return d;
+    }
+
+    /** M3 menu under the anchor: surfaceContainer, 16dp corners, icon + label rows */
+    void popupMenu(View anchor, String[] items, String[] icons, Runnable[] acts) {
+        LinearLayout list = vbox();
+        list.setBackground(rr(m3("surfaceContainer"), 16));
+        list.setElevation(dp(6));
+        list.setPadding(dp(4), dp(8), dp(4), dp(8));
+        android.widget.PopupWindow pw = new android.widget.PopupWindow(list, dp(260), -2, true);
+        for (int i = 0; i < items.length; i++) {
+            final int k = i;
+            TextView t = type(items[i], "labelLarge", m3("onSurface"));
+            t.setGravity(Gravity.CENTER_VERTICAL);
+            t.setMinHeight(dp(52));
+            t.setPadding(dp(14), 0, dp(14), 0);
+            if (icons != null && icons[i] != null) { t.setCompoundDrawablesRelative(icon(icons[i], m3("onSurfaceVariant"), 22), null, null, null); t.setCompoundDrawablePadding(dp(14)); }
+            t.setBackground(ripple(rr(0, 12), m3("onSurface")));
+            t.setOnClickListener(v -> { pw.dismiss(); sfx.play("select"); acts[k].run(); });
+            list.addView(t, lp(-1, -2, 0));
+        }
+        pw.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        pw.setElevation(dp(6));
+        pw.setOnDismissListener(() -> anchor.animate().rotation(0).setDuration(mt(300)).setInterpolator(spring()).start());
+        pw.showAsDropDown(anchor, -dp(260) + anchor.getWidth(), dp(6));
+        if (st.motion()) { list.setAlpha(0f); list.setScaleY(0.8f); list.setPivotY(0); list.animate().alpha(1f).scaleY(1f).setDuration(mt(320)).setInterpolator(spring()).start(); }
     }
 
     /** a getprop combo row; "WxH" options set the matching width + height props */

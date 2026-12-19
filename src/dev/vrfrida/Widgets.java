@@ -285,6 +285,33 @@ final class Widgets {
         }
     }
 
+    // ================================================================ M3 Expressive loading indicator
+    /** a shape that keeps turning and morphing through the expressive shapes (cookie, clover, flower, burst...), in a container circle */
+    static final class Loading extends View {
+        static final int[] N = {9, 4, 6, 12, 5, 8};
+        static final float[] A = {0.08f, 0.2f, 0.13f, 0.05f, 0.1f, 0.06f};
+        final int color, container;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Path path = new Path();
+        final long t0 = System.currentTimeMillis();
+
+        Loading(Context c, int color, int container) { super(c); this.color = color; this.container = container; }
+
+        @Override protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), R = Math.min(w, h) / 2, cx = w / 2, cy = h / 2;
+            if (container != 0) { p.setColor(container); c.drawCircle(cx, cy, R, p); }
+            float t = (System.currentTimeMillis() - t0) / 1000f, beat = t / 0.65f;
+            int step = (int) beat;
+            float f = beat - step;
+            float k = 1 - (float) (Math.exp(-f * 9) * Math.cos(f * 11));       // springy morph into the next shape (overshoots a little)
+            p.setColor(color);
+            AppBgView.shapePath(path, cx, cy, R * (container != 0 ? 0.64f : 0.92f), N[step % N.length], A[step % A.length],
+                    N[(step + 1) % N.length], A[(step + 1) % A.length], k, t * 110 + step * 50 + k * 40);
+            c.drawPath(path, p);
+            if (isShown()) postInvalidateOnAnimation();
+        }
+    }
+
     // ================================================================ game icon in a scalloped "cookie" shape
     /** M3 expressive shape: the game's icon in a slowly turning 12-scallop cookie (the icon itself stays upright) */
     static final class Cookie extends View {
