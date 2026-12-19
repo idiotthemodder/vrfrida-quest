@@ -3,16 +3,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/idiotthemodder/vrfrida-quest?style=for-the-badge&logo=github&label=release&color=f43f86"></a>
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/idiotthemodder/vrfrida-quest/total?style=for-the-badge&logo=android&color=8b5cf6"></a>
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest"><img alt="release date" src="https://img.shields.io/github/release-date/idiotthemodder/vrfrida-quest?style=for-the-badge&label=released&color=06b6d4"></a>
-  <a href="https://github.com/idiotthemodder/vrfrida-quest/commits/main"><img alt="last commit" src="https://img.shields.io/github/last-commit/idiotthemodder/vrfrida-quest/main?style=for-the-badge&color=10b981"></a>
+  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest"><img alt="latest release" src="https://img.shields.io/github/v/release/idiotthemodder/vrfrida-quest?style=for-the-badge&logo=github&label=release&color=4f6fd8"></a>
+  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases"><img alt="downloads" src="https://img.shields.io/github/downloads/idiotthemodder/vrfrida-quest/total?style=for-the-badge&logo=android&color=8a63c9"></a>
+  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases"><img alt="latest beta" src="https://img.shields.io/github/v/release/idiotthemodder/vrfrida-quest?include_prereleases&style=for-the-badge&logo=github&label=beta&color=b07ad6"></a>
+  <a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest"><img alt="release date" src="https://img.shields.io/github/release-date/idiotthemodder/vrfrida-quest?style=for-the-badge&label=released&color=3d8fb8"></a>
+  <a href="https://github.com/idiotthemodder/vrfrida-quest/commits/main"><img alt="last commit" src="https://img.shields.io/github/last-commit/idiotthemodder/vrfrida-quest/main?style=for-the-badge&color=5b8f7a"></a>
   <br>
   <img alt="Meta Quest" src="art/badges/quest.svg">
   <img alt="Android arm64" src="art/badges/android.svg">
   <img alt="frida 17.x" src="art/badges/frida.svg">
   <img alt="root optional" src="art/badges/root.svg">
-  <a href="https://github.com/idiotthemodder/vrfrida-quest"><img alt="repo size" src="https://img.shields.io/github/repo-size/idiotthemodder/vrfrida-quest?style=for-the-badge&color=ff7a1a"></a>
+  <a href="https://github.com/idiotthemodder/vrfrida-quest"><img alt="repo size" src="https://img.shields.io/github/repo-size/idiotthemodder/vrfrida-quest?style=for-the-badge&color=7a6fa8"></a>
 </p>
 
 <p align="center">
@@ -244,7 +245,13 @@ Log tab -> Updates: set `owner/repo` (default from `update_repo.txt` at build ti
 The app also checks by itself every 6 h. A release tag `v<N>` newer than the installed versionCode with a `vrfrida.apk`
 asset gets offered; the apk must be signed with `vrfrida.keystore` (checked before installing). A `menu.js` asset
 replaces `/sdcard/vrfrida/menu.js` only if it's newer than the local one. The repo must be public.
-    ./release.sh "what changed"     # bumps version.txt, builds, gh release create v<N> vrfrida.apk menu.js
+
+**Beta channel.** Turn on **Beta updates** on the Updates tab to also get pre-releases (tagged `v<N>-beta<B>`, e.g.
+`v18-beta4`). Betas are where new stuff gets tested first; the next stable `v<N>` is always newer than its betas
+(versionCode `N*100 + B` for a beta, `N*100 + 99` for stable), so you can switch back any time.
+
+    ./release.sh "what changed"           # stable v<N>, then version.txt moves on
+    ./release.sh --beta "what changed"    # pre-release v<N>-beta<B>, beta channel only
 
 ## Build / install
     ./build.sh              # -> vrfrida.apk  (no gradle: aapt2 + javac + d8 from ~/Android/Sdk)
