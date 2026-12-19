@@ -163,6 +163,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (pendingAuto != null) ui.postDelayed(() -> { if (pendingAuto != null) pendingAuto.run(); }, 2500);
         String k = uxpSignature();
         if (!k.equals(uxpKey)) { uxpKey = k; rebuild(); }       // UXpatcher colors changed while we were away
         // a launch may have taken in-game look edits into the synced look (Core.pullLook): don't save over them with a stale copy
@@ -179,6 +181,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        resumed = false;
         ui.removeCallbacks(poll);
         flushSave();
     }
@@ -186,11 +189,12 @@ public class MainActivity extends Activity {
     String uxpSignature() { return MenuLook.uxp(this, "bg_color") + "|" + MenuLook.uxp(this, "accent_color") + "|" + MenuLook.uxp(this, "text_color"); }
 
     void startup() {
-        autoCheckUpdate();
         log("checking root (accept the Magisk prompt if one shows up)");
         rootOk = Root.available();
         if (!rootOk) { try { Thread.sleep(1500); } catch (InterruptedException ignored) {} rootOk = Root.available(); }
         log(rootOk ? "root ok" : "root check failed");
+        if (rootOk) { String err = Updater.lastRootInstallError(); if (err != null) log("the last update didn't install: " + err); }
+        autoCheckUpdate();   // after the root check: with root a found update installs by itself
         if (!rootOk) {
             log("no root: no-root mode. Pick a game and use Patch + install (puts Frida Gadget into the game, no root needed)");
             ui.post(this::rebuild);
@@ -897,7 +901,8 @@ public class MainActivity extends Activity {
         if (Updater.repo(this).isEmpty() || now - sp.getLong("updateCheckedAt", 0) < 6 * 3600_000L) return;
         sp.edit().putLong("updateCheckedAt", now).apply();
         new Thread(() -> { Updater.Release r = updater.check(true); if (r != null) ui.post(() -> { update = r; if (tab == TAB_UPDATES) rebuild();
-            snack((r.prerelease ? "Beta " : "Update ") + r.tag + " is out", "Update", this::installUpdate); }); }).start();
+            if (rootOk) autoInstall(r);
+            else snack((r.prerelease ? "Beta " : "Update ") + r.tag + " is out", "Update", this::installUpdate); }); }).start();
     }
 
     void checkUpdate() {
@@ -906,12 +911,27 @@ public class MainActivity extends Activity {
         new Thread(() -> { Updater.Release r = updater.check(false); ui.post(() -> { update = r; if (tab == TAB_UPDATES) rebuild(); }); }).start();
     }
 
+    boolean resumed;
+    Runnable pendingAuto;
+
+    /**
+     * root: updates install by themselves (no Android prompt), 6 s after a snackbar that can stop it. Only while
+     * vrfrida is in front and idle: reopening it after the install would pull you out of a game
+     */
+    void autoInstall(Updater.Release r) {
+        if (!resumed || busy) { pendingAuto = () -> autoInstall(r); return; }
+        pendingAuto = null;
+        boolean[] stop = {false};
+        snack("Updating to " + r.tag + " in a few seconds (root, no prompt)", "Not now", () -> stop[0] = true);
+        ui.postDelayed(() -> { if (!stop[0] && resumed && !busy && update == r) installUpdate(); }, 6000);
+    }
+
     void installUpdate() {
         Updater.Release r = update;
         if (r == null || busy) return;
         setBusy(true);
         bg.execute(() -> {
-            try { updater.update(r); }
+            try { updater.update(r, rootOk); }
             catch (Exception e) { log("update failed: " + e.getMessage()); }
             finally { ui.post(() -> setBusy(false)); }
         });

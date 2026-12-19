@@ -194,9 +194,9 @@ final class Updater {
         if (!tmp.renameTo(dst)) throw new Exception("couldn't save " + dst);
     }
 
-    /** background thread: download, check the signature, hand to the installer (Android asks to confirm) */
-    void update(Release r) throws Exception {
-        if (!act.getPackageManager().canRequestPackageInstalls()) {
+    /** background thread: download, check the signature, install: silently with root, else through Android's installer (it asks to confirm) */
+    void update(Release r, boolean root) throws Exception {
+        if (!root && !act.getPackageManager().canRequestPackageInstalls()) {
             log.log("allow \"Install unknown apps\" for vrfrida, then press Update again");
             act.runOnUiThread(() -> act.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     android.net.Uri.parse("package:" + act.getPackageName()))));
@@ -218,7 +218,31 @@ final class Updater {
         if (neu == null || !act.getPackageName().equals(neu.packageName)) { apk.delete(); throw new Exception("the downloaded file isn't a vrfrida apk"); }
         PackageInfo mine = pm.getPackageInfo(act.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
         if (!sameSigner(mine, neu)) { apk.delete(); throw new Exception("the release is signed with a different key than this install, not installing it"); }
+        if (root && rootInstall(apk)) return;
         install(apk);
+    }
+
+    static final String ROOT_APK = "/data/local/tmp/vrfrida-update.apk", ROOT_LOG = "/data/local/tmp/vrfrida-update.log";
+
+    /**
+     * root: pm install with no prompt, then reopen vrfrida. Runs detached (setsid + nohup) because installing kills this
+     * process and the su shell with it. A failure is left in ROOT_LOG for the next start (lastRootInstallError)
+     */
+    boolean rootInstall(File apk) {
+        String pkg = act.getPackageName();
+        Root.Result res = Root.sh("cp " + Root.q(apk.getPath()) + " " + ROOT_APK + " && chmod 644 " + ROOT_APK + " && rm -f " + ROOT_LOG
+                + " && (nohup setsid sh -c 'sleep 1; pm install -r " + ROOT_APK + " > " + ROOT_LOG + " 2>&1; am start -n " + pkg + "/.MainActivity; rm -f " + ROOT_APK + "'"
+                + " </dev/null >/dev/null 2>&1 &) && echo started");
+        if (!res.out.contains("started")) { log.log("root install didn't start (" + res.out + "), using Android's installer"); return false; }
+        log.log("installing the update with root (no prompt): vrfrida closes and opens again by itself");
+        return true;
+    }
+
+    /** the last root install's pm output if it failed, else null (and the log is removed) */
+    static String lastRootInstallError() {
+        Root.Result r = Root.sh("[ -f " + ROOT_LOG + " ] && cat " + ROOT_LOG + "; rm -f " + ROOT_LOG);
+        String out = r.out.trim();
+        return out.isEmpty() || out.contains("Success") ? null : out;
     }
 
     static boolean sameSigner(PackageInfo a, PackageInfo b) {
