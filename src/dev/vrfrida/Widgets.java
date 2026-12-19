@@ -18,6 +18,10 @@ import java.util.function.Consumer;
 
 /** the app's hand-drawn widgets: switch, slider, logo, game icon. Material You draws them like the menu's m3* widgets. */
 final class Widgets {
+    /** one clock for every looping animation: the UI is rebuilt on each tab switch, and a per-view start time made
+     *  the logo, loading shape and patterns jump back to their first frame every time */
+    static final long T0 = System.currentTimeMillis();
+
     private Widgets() {}
 
     static int a(int c, float alpha) { return (c & 0x00FFFFFF) | (Math.round(Math.max(0, Math.min(1, alpha)) * 255) << 24); }
@@ -254,7 +258,7 @@ final class Widgets {
         float speed = 1f;
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final android.graphics.Path shape = new android.graphics.Path(), v = new android.graphics.Path();
-        final long t0 = System.currentTimeMillis();
+        final long t0 = T0;
 
         Logo(Context c, int container, int ink, boolean animate) {
             super(c);
@@ -291,7 +295,7 @@ final class Widgets {
         final int color, container;
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Path path = new Path();
-        final long t0 = System.currentTimeMillis();
+        final long t0 = T0;
 
         Loading(Context c, int color, int container) { super(c); this.color = color; this.container = container; }
 
@@ -321,7 +325,7 @@ final class Widgets {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         final Path shape = new Path();
         final Matrix m = new Matrix();
-        final long t0 = System.currentTimeMillis();
+        final long t0 = T0;
 
         Cookie(Context c, Bitmap icon, String letter, int fill, int ink, boolean animate) {
             super(c);

@@ -35,7 +35,7 @@ final class MenuBgView extends View {
     final Matrix m = new Matrix();
     final Path clip = new Path();
     final RectF rect = new RectF();
-    final long t0 = System.currentTimeMillis();
+    final long t0 = Widgets.T0;
     double clock = 0;
     long last = 0;
     final float spiralCenter;

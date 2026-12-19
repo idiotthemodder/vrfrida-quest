@@ -1676,7 +1676,7 @@ public class MainActivity extends Activity {
     final class LinearProgress extends View {
         float value = Float.NaN;
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final long t0 = System.currentTimeMillis();
+        final long t0 = Widgets.T0;
         LinearProgress() { super(MainActivity.this); }
         void set(float v) { value = v; setVisibility(Float.isNaN(v) ? View.INVISIBLE : View.VISIBLE); invalidate(); }
         @Override protected void onDraw(Canvas c) {
@@ -1754,6 +1754,7 @@ public class MainActivity extends Activity {
     void fillGameList() {
         if (gameList == null) return;
         gameList.removeAllViews();
+        rowOf.clear();
         List<Game> snapshot;
         synchronized (games) { snapshot = new ArrayList<>(games); }
         if (snapshot.isEmpty()) { gameList.addView(text("no Unity il2cpp games found", 14, col("TextDisabled"))); return; }
@@ -1761,7 +1762,9 @@ public class MainActivity extends Activity {
         int shown = 0;
         for (Game g : snapshot) {
             if (!s.isEmpty() && !g.label.toLowerCase(Locale.US).contains(s) && !g.ai.packageName.toLowerCase(Locale.US).contains(s)) continue;
-            gameList.addView(gameRow(g));
+            View row = gameRow(g);
+            rowOf.put(g.ai.packageName, row);
+            gameList.addView(row);
             shown++;
         }
         if (shown == 0) gameList.addView(text("no game matches \"" + search + "\"", 14, col("TextDisabled")));
@@ -1807,8 +1810,9 @@ public class MainActivity extends Activity {
         star.setOnClickListener(v -> {
             g.fav = !g.fav;
             dev.vrfrida.Settings.setFavorite(this, g.ai.packageName, g.fav);
+            sfx.play(g.fav ? "on" : "off");
             synchronized (games) { sortGames(games); }
-            fillGameList();
+            reorderGames(g);
         });
         r.addView(star);
         r.setOnClickListener(v -> select(g));
@@ -1817,6 +1821,48 @@ public class MainActivity extends Activity {
         p.setMargins(0, dp(1), 0, dp(1));
         r.setLayoutParams(p);
         return r;
+    }
+
+    final Map<String, View> rowOf = new java.util.HashMap<>();
+
+    /**
+     * refill the game list with the rows gliding from their old spots to the new ones (FLIP: remember the tops, refill,
+     * start each row at its old offset, spring to 0). The (un)starred game lifts above the others while it travels
+     */
+    void reorderGames(Game hero) {
+        if (gameList == null) return;
+        Map<String, Integer> before = new java.util.HashMap<>();
+        for (Map.Entry<String, View> e : rowOf.entrySet()) before.put(e.getKey(), e.getValue().getTop());
+        fillGameList();
+        if (!st.motion()) return;
+        gameList.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                gameList.getViewTreeObserver().removeOnPreDrawListener(this);
+                android.view.animation.Interpolator in = spring();
+                for (Map.Entry<String, View> e : rowOf.entrySet()) {
+                    Integer old = before.get(e.getKey());
+                    View v = e.getValue();
+                    if (old == null || old == v.getTop()) continue;
+                    boolean isHero = e.getKey().equals(hero.ai.packageName);
+                    v.setTranslationY(old - v.getTop());
+                    long dur = mt(isHero ? 620 : 480);
+                    if (isHero) {
+                        v.setTranslationZ(dp(10));
+                        v.setScaleX(1.04f); v.setScaleY(1.04f);
+                        v.animate().translationY(0).scaleX(1f).scaleY(1f).translationZ(0).setDuration(dur).setInterpolator(in).start();
+                    } else {
+                        v.animate().translationY(0).setStartDelay(mt(40)).setDuration(dur).setInterpolator(in).start();
+                    }
+                }
+                View h = rowOf.get(hero.ai.packageName);
+                if (h instanceof ViewGroup) {   // the star pops and spins
+                    View star = ((ViewGroup) h).getChildAt(((ViewGroup) h).getChildCount() - 1);
+                    star.setScaleX(0.4f); star.setScaleY(0.4f); star.setRotation(hero.fav ? -144 : 144);
+                    star.animate().scaleX(1f).scaleY(1f).rotation(0).setDuration(mt(560)).setInterpolator(in).start();
+                }
+                return true;
+            }
+        });
     }
 
     TextView detailHeader;
