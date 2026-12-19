@@ -90,6 +90,9 @@ final class M3 {
             m.put("error", tone(25, 84, 80)); m.put("onError", tone(25, 84, 20)); m.put("errorContainer", tone(25, 84, 30)); m.put("onErrorContainer", tone(25, 84, 90));
             m.put("success", tone(145, 50, 78)); m.put("successContainer", tone(145, 40, 30)); m.put("onSuccessContainer", tone(145, 40, 90));
             m.put("warning", tone(80, 60, 82)); m.put("warningContainer", tone(80, 50, 30)); m.put("onWarningContainer", tone(80, 50, 90));
+            // snackbars / tooltips sit on the inverse colors
+            m.put("inverseSurface", tone(h, neutralChroma, 90)); m.put("inverseOnSurface", tone(h, neutralChroma, 20)); m.put("inversePrimary", tone(h, pc, 40));
+            m.put("surfaceDim", tone(h, neutralChroma, 6)); m.put("surfaceBright", tone(h, neutralChroma, 24));
         } else {
             m.put("primary", tone(h, pc, 40)); m.put("onPrimary", 0xFFFFFFFF);
             m.put("primaryContainer", tone(h, pc, 90)); m.put("onPrimaryContainer", tone(h, pc, 10));
@@ -103,6 +106,8 @@ final class M3 {
             m.put("error", tone(25, 84, 40)); m.put("onError", 0xFFFFFFFF); m.put("errorContainer", tone(25, 84, 90)); m.put("onErrorContainer", tone(25, 84, 10));
             m.put("success", tone(145, 50, 38)); m.put("successContainer", tone(145, 40, 90)); m.put("onSuccessContainer", tone(145, 40, 10));
             m.put("warning", tone(80, 60, 45)); m.put("warningContainer", tone(80, 50, 90)); m.put("onWarningContainer", tone(80, 50, 10));
+            m.put("inverseSurface", tone(h, neutralChroma, 20)); m.put("inverseOnSurface", tone(h, neutralChroma, 95)); m.put("inversePrimary", tone(h, pc, 80));
+            m.put("surfaceDim", tone(h, neutralChroma, 87)); m.put("surfaceBright", tone(h, neutralChroma, 98));
         }
         return m;
     }
@@ -130,6 +135,11 @@ final class M3 {
         m.put("secondaryContainer", sc);
         m.put("onSecondaryContainer", contrast(sc, text) >= 4.5 ? text : onColor(sc));
         m.put("secondary", mix(accent, text, 0.35));
+        m.put("inverseSurface", mix(text, bg, 0.08));
+        m.put("inverseOnSurface", mix(bg, text, 0.1));
+        m.put("inversePrimary", mix(accent, dark ? 0xFF000000 : 0xFFFFFFFF, 0.45));
+        m.put("surfaceDim", mix(bg, 0xFF000000, 0.15));
+        m.put("surfaceBright", mix(bg, text, 0.2));
         return m;
     }
 

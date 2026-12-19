@@ -72,11 +72,48 @@ final class Bridge {
         }
     }
 
-    static String savedFingerprint(String pkg) {
+    static JSONObject meta(String pkg) {
         try {
-            return new JSONObject(new String(Files.read(new File(dir(pkg), "meta.json")), StandardCharsets.UTF_8)).optString("fingerprint", "");
+            return new JSONObject(new String(Files.read(new File(dir(pkg), "meta.json")), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    static String savedFingerprint(String pkg) {
+        JSONObject m = meta(pkg);
+        return m == null ? "" : m.optString("fingerprint", "");
+    }
+
+    static String sha256(byte[] b) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(b);
+            StringBuilder sb = new StringBuilder(d.length * 2);
+            for (byte x : d) sb.append(Character.forDigit((x >> 4) & 0xf, 16)).append(Character.forDigit(x & 0xf, 16));
+            return sb.toString();
         } catch (Exception e) {
             return "";
+        }
+    }
+
+    /**
+     * The bridge .js on disk is byte-for-byte the one meta.json was written for (recorded length + sha256).
+     * This is the real "is this bridge trustworthy" test: a fingerprint match alone can lie after a torn
+     * `--sync` push, a half-written file, or an sdcardfs rename that left the old bridge behind. A bridge whose
+     * bytes don't match its meta (or meta with no hash, i.e. an old build) is treated as not-fresh so ensure()
+     * rebuilds it for the game that's actually installed, instead of injecting a mismatched bridge.
+     */
+    static boolean verified(String pkg, File f) {
+        try {
+            JSONObject m = meta(pkg);
+            if (m == null) return false;
+            String sha = m.optString("bridge_sha256", "");
+            long len = m.optLong("bridge_len", -1);
+            if (sha.isEmpty() || len < 0) return false;          // pre-hash meta: rebuild once to record the hash
+            if (!f.isFile() || f.length() != len) return false;
+            return sha.equals(sha256(Files.read(f)));
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -96,7 +133,7 @@ final class Bridge {
         if (!f.isFile()) st = "missing";
         else {
             String saved = savedFingerprint(ai.packageName);
-            st = saved.isEmpty() ? "unknown" : saved.equals(fp) && bridgeOk(f) ? "fresh" : "stale";
+            st = saved.isEmpty() ? "unknown" : saved.equals(fp) && verified(ai.packageName, f) ? "fresh" : "stale";
         }
         stateCache.put(ai.packageName, new String[]{key, st});
         return st;
@@ -110,7 +147,7 @@ final class Bridge {
         if (!f.isFile()) return "missing";
         String saved = savedFingerprint(ai.packageName);
         if (saved.isEmpty()) return "unknown";
-        return saved.equals(lib.fingerprint()) && bridgeOk(f) ? "fresh" : "stale";
+        return saved.equals(lib.fingerprint()) && verified(ai.packageName, f) ? "fresh" : "stale";
     }
 
     /** returns the bridge file, building it when the game's libil2cpp.so changed */
@@ -121,7 +158,8 @@ final class Bridge {
         File out = file(pkg);
         String fp = lib.fingerprint();
         String saved = savedFingerprint(pkg);
-        if (!force && saved.equals(fp) && bridgeOk(out)) {
+        if (!force && saved.equals(fp) && verified(pkg, out)) {
+            upgradeFaults(pkg, out, log);
             log.log("bridge is up to date (" + fp + ")");
             return out;
         }
@@ -150,10 +188,18 @@ final class Bridge {
             }
 
             dir(pkg).mkdirs();
+            byte[] bridgeBytes = patched.getBytes(StandardCharsets.UTF_8);
             File tmp = new File(out.getPath() + ".tmp");
-            Files.write(tmp, patched.getBytes(StandardCharsets.UTF_8));
+            Files.write(tmp, bridgeBytes);
             if (!bridgeOk(tmp)) { tmp.delete(); throw new Exception("the new bridge looks wrong, keeping the old one"); }
-            if (!tmp.renameTo(out)) throw new Exception("couldn't replace " + out);
+            // File.renameTo on /sdcard (sdcardfs / FUSE) can return true without actually replacing the
+            // destination. That left the old bridge .js in place while meta.json below still got written, so the
+            // app reported the bridge "fresh" for the new fingerprint but kept injecting the previous build
+            // (e.g. a stripped-symbol 1.60 bridge into 1.67, which silently corrupts il2cpp array writes).
+            // Write the destination directly and confirm it really changed before trusting it.
+            Files.write(out, bridgeBytes);
+            tmp.delete();
+            if (!bridgeOk(out) || out.length() != bridgeBytes.length) throw new Exception("couldn't replace " + out);
             JSONObject meta = new JSONObject();
             meta.put("fingerprint", fp);
             meta.put("apk", new File(lib.apk).getName());
@@ -162,12 +208,74 @@ final class Bridge {
             meta.put("size", lib.size);
             meta.put("built", System.currentTimeMillis() / 1000);
             meta.put("built_on", "headset");
+            meta.put("bridge_sha256", sha256(bridgeBytes));
+            meta.put("bridge_len", bridgeBytes.length);
             Files.write(new File(dir(pkg), "meta.json"), meta.toString(2).getBytes(StandardCharsets.UTF_8));
         } finally {
             so.delete();
         }
         log.log(String.format("bridge built in %.1fs", (System.currentTimeMillis() - t0) / 1000.0));
         return out;
+    }
+
+    // Same edit as questapp/patch_bridge_faults.py (v2, marker __il2cppNF2): calls into GAME CODE propagate faults
+    // instead of Frida stealing them. A stolen ART fault (Android raises SIGSEGV on purpose for its own null / stack
+    // checks, and Unity calls into Java on the main thread) corrupts the main thread's managed stack and the next GC
+    // crashes in art::StackVisitor::WalkStack. The il2cpp runtime API keeps stealing, so a null pointer there stays a
+    // JS error (v1 propagated everything and il2cpp_object_get_class(NULL) killed the game). Bridges stay "fresh"
+    // across app updates, so patch them in place once; v1 bridges get upgraded.
+    static final String FAULTS_MARK = "__il2cppNF2";
+    static final String FAULTS_HEADER = "\"use strict\";\n"
+        + "// Mods patch v2 (questapp/patch_bridge_faults.py, __il2cppNF2): calls into game code propagate faults to Android\n"
+        + "// instead of Frida stealing them; a stolen ART fault corrupts the Unity main thread's managed stack and crashes the\n"
+        + "// next GC. The il2cpp runtime API keeps stealing so null pointers stay JS errors.\n"
+        + "// globalThis.__il2cppStealFaults = true before the bridge loads restores Frida's default everywhere.\n"
+        + "var __il2cppNF = globalThis.__il2cppStealFaults ? {} : { exceptions: \"propagate\" };\n"
+        + "var __il2cppNFX = function (n) { return /runtime_invoke|runtime_object_init|runtime_class_init/.test(n) ? __il2cppNF : {}; };\n"
+        + "globalThis.__il2cppNF = __il2cppNF;\n";
+    static final String V1_START = "\"use strict\";\n// Mods patch (questapp/patch_bridge_faults.py)";
+    static final String V1_END = "globalThis.__il2cppNF = __il2cppNF;\n";
+    static final String EXPORTS_RAW = "new NativeFunction(handle ?? NULL, retType, argTypes);";
+    static final String EXPORTS_V1 = "new NativeFunction(handle ?? NULL, retType, argTypes, __il2cppNF);";
+    static final String EXPORTS_V2 = "new NativeFunction(handle ?? NULL, retType, argTypes, __il2cppNFX(exportName));";
+    static final String[][] FAULTS_SITES = {
+        {"new NativeFunction(handle, \"pointer\", []);", "new NativeFunction(handle, \"pointer\", [], __il2cppNF);"},
+        {"new NativeFunction(this.virtualAddress, this.returnType.fridaAlias, this.fridaSignature);",
+         "new NativeFunction(this.virtualAddress, this.returnType.fridaAlias, this.fridaSignature, __il2cppNF);"},
+    };
+    static int count(String s, String sub) { int n = 0, i = 0; while ((i = s.indexOf(sub, i)) >= 0) { n++; i += sub.length(); } return n; }
+    static void upgradeFaults(String pkg, File out, Log log) {
+        try {
+            String s = new String(Files.read(out), StandardCharsets.UTF_8);
+            if (s.contains(FAULTS_MARK)) return;
+            String strict = "\"use strict\";\n";
+            if (s.startsWith(V1_START)) { int e = s.indexOf(V1_END); if (e < 0) return; s = strict + s.substring(e + V1_END.length()); }
+            if (!s.startsWith(strict)) { log.log("bridge fault patch: unexpected layout, left as is"); return; }
+            s = FAULTS_HEADER + s.substring(strict.length());
+            if (s.contains(EXPORTS_V1)) s = s.replace(EXPORTS_V1, EXPORTS_V2);
+            else if (count(s, EXPORTS_RAW) == 1) s = s.replace(EXPORTS_RAW, EXPORTS_V2);
+            else { log.log("bridge fault patch: exports call site missing, left as is"); return; }
+            for (String[] r : FAULTS_SITES) {
+                if (s.contains(r[1])) continue;
+                if (count(s, r[0]) != 1) { log.log("bridge fault patch: a call site is missing, left as is"); return; }
+                s = s.replace(r[0], r[1]);
+            }
+            String rt = "new NativeFunction(p, \"pointer\", [\"pointer\", \"pointer\", \"pointer\", \"pointer\"]) : undefined;";
+            String rt2 = "new NativeFunction(p, \"pointer\", [\"pointer\", \"pointer\", \"pointer\", \"pointer\"], __il2cppNF) : undefined;";
+            if (!s.contains(rt2)) s = s.replace(rt, rt2);
+            byte[] b = s.getBytes(StandardCharsets.UTF_8);
+            JSONObject m = meta(pkg);
+            if (m == null) return;
+            Files.write(out, b);
+            if (out.length() != b.length) { log.log("bridge fault patch: couldn't write " + out); return; }
+            m.put("bridge_sha256", sha256(b));
+            m.put("bridge_len", b.length);
+            m.put("faults_patch", 2);
+            Files.write(new File(dir(pkg), "meta.json"), m.toString(2).getBytes(StandardCharsets.UTF_8));
+            log.log("bridge: game-code calls now propagate faults (fixes random GC crashes)");
+        } catch (Exception e) {
+            log.log("bridge fault patch failed: " + e);
+        }
     }
 
     static void extract(Lib lib, File dst) throws Exception {

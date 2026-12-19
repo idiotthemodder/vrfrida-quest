@@ -29,9 +29,27 @@ final class SysMic {
     static File cmdFile() { return new File(Paths.RUN, "sysmic.cmd"); }
     static File cache() { return new File(Paths.ROOT, ".sysmic_cache"); }
 
+    /**
+     * the runner is alive only if the pid file's process really is our sysmic.sh (pids get reused: a stale pid used to
+     * look alive, so Play wrote into a fifo nobody read and hung the io thread forever) and it has a frida-inject child
+     * (an app update moves libfrida-inject.so, so an old runner can be stuck retrying a path that's gone)
+     */
+    static String aliveSh() {
+        return "p=$(cat " + Root.q(pidFile().getPath()) + " 2>/dev/null)\n" +
+               "[ -n \"$p\" ] && tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q sysmic.sh && [ -p " + FIFO + " ]";
+    }
+
     boolean running() {
-        Root.Result r = Root.sh("p=$(cat " + Root.q(pidFile().getPath()) + " 2>/dev/null); [ -n \"$p\" ] && kill -0 $p 2>/dev/null && [ -p " + FIFO + " ] && echo yes");
-        return r.out.trim().equals("yes");
+        for (int i = 0; i < 6; i++) {   // frida-inject is briefly absent while the runner re-injects (sleep 2)
+            Root.Result r = Root.sh(aliveSh() + " || { echo dead; exit; }\n" +
+                    "for c in $(pgrep -P $p); do tr '\\0' ' ' < /proc/$c/cmdline 2>/dev/null | grep -q frida-inject && { echo yes; exit; }; done\necho noinject");
+            String o = r.out.trim();
+            if (o.equals("yes")) return true;
+            if (o.equals("dead")) return false;
+            try { Thread.sleep(500); } catch (InterruptedException e) { return false; }
+        }
+        stop();                          // runner up but frida-inject keeps failing: start over with a fresh script
+        return false;
     }
 
     /** start the runner (injects into audioserver); returns an error or null */
@@ -70,17 +88,23 @@ final class SysMic {
 
     /** unload: removing the fifo ends the loop, killing frida-inject takes the hook out of audioserver */
     void stop() {
-        String pf = Root.q(pidFile().getPath());
-        Root.sh("p=$(cat " + pf + " 2>/dev/null)\nrm -f " + FIFO + "\n" +
-                "if [ -n \"$p\" ]; then pkill -P $p; kill $p; fi 2>/dev/null\nrm -f " + pf);
+        Root.sh(aliveSh() + " && { pkill -P $p; kill $p; } 2>/dev/null\n" +
+                "rm -f " + FIFO + " " + Root.q(pidFile().getPath()) + " " + Root.q(cmdFile().getPath()));
     }
 
     void send(String lines) throws Exception {
         if (!running()) { String e = start(); if (e != null) throw new Exception(e); }
-        Files.write(cmdFile(), lines.getBytes(StandardCharsets.UTF_8));
-        Root.Result r = Root.sh("cat " + Root.q(cmdFile().getPath()) + " > " + FIFO);
-        cmdFile().delete();
-        if (!r.ok()) throw new Exception("couldn't send to the audioserver hook: " + r.out);
+        byte[] b = lines.getBytes(StandardCharsets.UTF_8);
+        Files.write(cmdFile(), b);
+        // never block forever: if the hook stops reading, give up, unload it, and the next Play starts a fresh one
+        int secs = 15 + b.length / (512 * 1024);
+        Root.Result r = Root.sh("timeout " + secs + " sh -c " + Root.q("cat " + Root.q(cmdFile().getPath()) + " > " + FIFO) + "; e=$?\n" +
+                "rm -f " + Root.q(cmdFile().getPath()) + "\nexit $e");
+        if (!r.ok()) {
+            stop();
+            throw new Exception((r.code == 124 ? "the audioserver hook stopped reading (timed out), unloaded it: press Play again"
+                                               : "couldn't send to the audioserver hook: " + r.out) + "\n" + tail(800));
+        }
     }
 
     void settings(float vol, boolean mute, boolean loop) throws Exception {

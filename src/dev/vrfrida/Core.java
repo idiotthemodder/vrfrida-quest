@@ -7,22 +7,12 @@ import android.content.pm.ApplicationInfo;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** the vrfrida.py pipeline, run on the headset: bridge -> plugins/sounds/patterns -> agent -> launch -> wait -> frida-inject */
 final class Core {
-    // only for plugins that have no "// game:" line yet (same table as vrfrida.py)
-    static final Map<String, List<String>> LEGACY_MAP = new HashMap<>();
-    static {
-        LEGACY_MAP.put("com.dogelabs.deadeye", Arrays.asList("animal_rivals.js", "pizza_mods.js", "deadeye_names.js", "deadeye_cosmetics.js", "deadeye_join.js"));
-        LEGACY_MAP.put("com.AnotherAxiom.GorillaTag", Collections.singletonList("gorilla_tag.js"));
-    }
     static final String[] DATA_FILES = {"pfp_links.txt", "rift_menu_logo.png"};
     static final Pattern SYSTEM = Pattern.compile("^(android$|com\\.android\\.|com\\.oculus\\.|com\\.meta\\.|com\\.facebook\\.|com\\.google\\.|horizonos|systemux|com\\.qualcomm)");
     static final Pattern GAME_LINE = Pattern.compile("^[ \\t/*#@]*games?\\s*[:=]\\s*(.+)$", Pattern.CASE_INSENSITIVE | Pattern.MULTILINE);
@@ -36,7 +26,7 @@ final class Core {
 
     // ---- first run: unpack the plugins / patterns / sounds that were bundled into the apk ----
     void seedIfEmpty() {
-        for (String[] pair : new String[][]{{"seed/plugins", "plugins"}, {"seed/patterns", "patterns"}, {"seed/sounds", "sounds"}}) {
+        for (String[] pair : new String[][]{{"seed/plugins", "plugins"}, {"seed/patterns", "patterns"}}) {
             File dst = new File(Paths.ROOT, pair[1]);
             String[] have = dst.list();
             if (have != null && have.length > 0) continue;
@@ -87,8 +77,8 @@ final class Core {
                 else if (ok) match.add(f);
                 else if (log != null) log.log("  skip   " + f.getName() + "  (for " + String.join(", ", games) + ")");
             } else {
-                List<String> legacy = LEGACY_MAP.get(pkg);
-                boolean ok = (legacy != null && legacy.contains(f.getName())) || Files.head(f, 40).toLowerCase().contains(pkg.toLowerCase());
+                // no "// game:" line: old plugins that only mention the package near the top
+                boolean ok = Files.head(f, 40).toLowerCase().contains(pkg.toLowerCase());
                 if (ok && disabled != null && disabled.contains(f.getName())) { if (log != null) log.log("  off    " + f.getName() + "  (turned off in the Plugins tab)"); }
                 else if (ok) match.add(f);
                 else if (log != null) log.log("  skip   " + f.getName() + "  (no '// game:' line)");
@@ -150,6 +140,8 @@ final class Core {
             }
             if (!imgs.isEmpty()) { nPatterns = imgs.size(); copyLines(sh, imgs, dst + "/patterns", new String[]{".png", ".jpg", ".jpeg"}); }
         }
+        // the root shell leaves the copies owned by root: hand them to the game so the menu can rewrite its settings / plugin files
+        sh.append("u=$(stat -c %u /data/data/").append(Root.q(pkg)).append(") && chown -R $u:$u ").append(Root.q(dst)).append('\n');
         Root.Result r = Root.sh(sh.toString());
         if (!r.out.isEmpty()) log.log(r.out);
         log.log("plugins for " + pkg + ": " + plugins.size() + " matched -> " + dst);
@@ -289,7 +281,25 @@ final class Core {
         String b = new String(Files.read(bridge), StandardCharsets.UTF_8);
         StringBuilder sb = new StringBuilder(b.length() + menu.length() + 1024);
         sb.append("// built by the vrfrida quest app for ").append(pkg).append('\n');
+        // per-game anti-tamper cloak: bridges/<pkg>/cloak.js, when present, runs FIRST so it can neuter
+        // the game's frida detector before the bridge spawns il2cpp/gum threads (e.g. UnityTag's
+        // libfrida_shield.so, which otherwise blurs the view and kills the game on inject).
+        File cloak = new File(Bridge.dir(pkg), "cloak.js");
+        if (cloak.isFile()) {
+            String c = new String(Files.read(cloak), StandardCharsets.UTF_8);
+            sb.append("Script.evaluate(\"/cloak.js\", "); Files.jsonQuote(c, sb); sb.append(");\n");
+            log.log("cloak: " + cloak.getName());
+        }
         sb.append("Script.evaluate(\"/frida-il2cpp-bridge.js\", "); Files.jsonQuote(b, sb); sb.append(");\n");
+        // per-game il2cpp-side patch: bridges/<pkg>/il2cpp_patch.js, when present, runs AFTER the bridge
+        // (so Il2Cpp exists) but BEFORE the menu, so its hooks are in before the menu adds its own and before
+        // any anti-tamper heartbeat runs (e.g. Monk Rot's ShiftAuth scanhooks/traced/needlecount self-report).
+        File il2cppPatch = new File(Bridge.dir(pkg), "il2cpp_patch.js");
+        if (il2cppPatch.isFile()) {
+            String p = new String(Files.read(il2cppPatch), StandardCharsets.UTF_8);
+            sb.append("Script.evaluate(\"/il2cpp_patch.js\", "); Files.jsonQuote(p, sb); sb.append(");\n");
+            log.log("il2cpp patch: " + il2cppPatch.getName());
+        }
         sb.append("Script.evaluate(\"/UniversalMenu.js\", "); Files.jsonQuote(menu, sb); sb.append(");\n");
         File out = new File(Paths.AGENTS, pkg + ".js");
         Files.write(out, sb.toString().getBytes(StandardCharsets.UTF_8));
@@ -302,8 +312,57 @@ final class Core {
         if (SYSTEM.matcher(pkg).find()) throw new Exception(pkg + " looks like a system / Meta package, refusing to inject it");
         File bridge = Bridge.ensure(ctx, ai, forceBridge, log);
         syncGameFiles(pkg, s.sounds, s.patterns, s.disabledPlugins);
-        if (s.followGlobal && applyLook(pkg, Settings.globalLook(ctx))) log.log("synced menu look applied");
+        if (s.followGlobal) {
+            String gj = pullLook(ctx, pkg, log);
+            if (applyLook(pkg, gj)) { lookSent(ctx, pkg, gj); log.log("synced menu look applied"); }
+        }
         return buildAgent(pkg, bridge);
+    }
+
+    // ---- in-game look changes win: anything the game's menu changed since we last wrote it goes into the synced look ----
+    // Without this every launch reverted what you picked in the menu (e.g. a new background) to the app's copy.
+    static boolean same(Object a, Object b) {
+        if (a instanceof Number && b instanceof Number) return ((Number) a).doubleValue() == ((Number) b).doubleValue();
+        return String.valueOf(a).equals(String.valueOf(b));
+    }
+    /** the synced look after taking in this game's own edits (saved if any); falls back to the stored look */
+    static String pullLook(Context ctx, String pkg, Bridge.Log log) {
+        String globalJson = Settings.globalLook(ctx);
+        try {
+            org.json.JSONObject global = new org.json.JSONObject(globalJson), gm = global.optJSONObject("menu");
+            if (gm == null || gm.length() == 0) return globalJson;
+            String t = readSettings(pkg);
+            org.json.JSONObject m = t.trim().isEmpty() ? null : new org.json.JSONObject(t).optJSONObject("menu");
+            if (m == null) return globalJson;
+            String ss = Settings.prefs(ctx).getString("lookSent:" + pkg, "");
+            org.json.JSONObject sent = ss.isEmpty() ? null : new org.json.JSONObject(ss);   // null: never synced with this check, any difference counts
+            java.util.List<String> took = new java.util.ArrayList<>();
+            for (java.util.Iterator<String> it = gm.keys(); it.hasNext(); ) {
+                String k = it.next();
+                Object v = gm.get(k), cur = m.opt(k);
+                if (cur == null) continue;
+                if (v instanceof org.json.JSONObject && cur instanceof org.json.JSONObject) {
+                    org.json.JSONObject gv = (org.json.JSONObject) v, mv = (org.json.JSONObject) cur, sv = sent == null ? null : sent.optJSONObject(k);
+                    for (java.util.Iterator<String> i2 = gv.keys(); i2.hasNext(); ) {
+                        String k2 = i2.next(); Object c2 = mv.opt(k2);
+                        if (c2 == null || same(c2, gv.get(k2))) continue;
+                        if (sv == null || !same(c2, sv.opt(k2))) { gv.put(k2, c2); took.add(k + "." + k2); }
+                    }
+                } else if (!same(cur, v) && (sent == null || !same(cur, sent.opt(k)))) { gm.put(k, cur); took.add(k); }
+            }
+            if (took.isEmpty()) return globalJson;
+            String out = global.toString();
+            Settings.saveGlobalLook(ctx, out);
+            log.log("kept your in-game look changes for all games: " + String.join(", ", took));
+            return out;
+        } catch (Exception e) { return globalJson; }
+    }
+    /** what we just wrote into this game's menu block, so the next launch can tell its own edits apart */
+    static void lookSent(Context ctx, String pkg, String globalJson) {
+        try {
+            org.json.JSONObject gm = new org.json.JSONObject(globalJson).optJSONObject("menu");
+            if (gm != null) Settings.prefs(ctx).edit().putString("lookSent:" + pkg, gm.toString()).apply();
+        } catch (Exception ignored) { }
     }
 
     // ---- the synced look: merge the global "menu" keys into a game's settings.json (everything else is kept) ----
@@ -322,8 +381,15 @@ final class Core {
             boolean changed = false;
             for (java.util.Iterator<String> it = gm.keys(); it.hasNext(); ) {
                 String k = it.next();
-                Object v = gm.get(k);
-                if (!v.equals(m.opt(k))) { m.put(k, v); changed = true; }
+                Object v = gm.get(k), cur = m.opt(k);
+                if (v instanceof org.json.JSONObject && cur instanceof org.json.JSONObject) {
+                    // nested groups (design, haptics, m3, ...): copy only the keys the synced look set, keep the game's others
+                    org.json.JSONObject gv = (org.json.JSONObject) v, mv = (org.json.JSONObject) cur;
+                    for (java.util.Iterator<String> i2 = gv.keys(); i2.hasNext(); ) {
+                        String k2 = i2.next();
+                        if (!same(gv.get(k2), mv.opt(k2))) { mv.put(k2, gv.get(k2)); changed = true; }
+                    }
+                } else if (cur == null || !same(v, cur)) { m.put(k, v); changed = true; }
             }
             if (!changed) return true;
         } catch (Exception e) { return false; }
@@ -353,7 +419,7 @@ final class Core {
 
     /** pid of the frida-inject runner for this game, "" if none */
     String injectorPid(String pkg) {
-        Root.Result r = Root.sh("p=$(cat " + Root.q(Paths.pidFile(pkg).getPath()) + " 2>/dev/null); [ -n \"$p\" ] && kill -0 $p 2>/dev/null && echo $p");
+        Root.Result r = Root.sh(Root.aliveTest(Paths.pidFile(pkg)) + " && echo $p");
         return r.out.trim();
     }
 
@@ -372,6 +438,12 @@ final class Core {
                 "pid=$(pidof " + pkg + " | cut -d' ' -f1)\n" +
                 "if [ -z \"$pid\" ]; then echo '[vrfrida] the game never started' >> \"$LOG\"; exit 1; fi\n" +
                 "echo \"[vrfrida] game pid $pid, injecting in " + delay + "s\" >> \"$LOG\"\n" +
+                // appsafety serves exactly one good attestation token per process life, then goes stale
+                // ("event is not an AnalyticsEvent"); it is long-lived, so a 2nd+ launch reuses a used-up one
+                // and ShiftShack-style logins fail. Kill it here so this launch's attestation forces a fresh
+                // respawn that the appsafety watcher re-spoofs; the game's 15s auth retry then gets a clean token.
+                "for ap in $(pidof " + APPSAFETY + " 2>/dev/null); do kill -9 $ap 2>/dev/null; done\n" +
+                "echo \"[vrfrida] recycled " + APPSAFETY + " for a fresh attestation\" >> \"$LOG\"\n" +
                 "sleep " + delay + "\n" +
                 "if ! kill -0 $pid 2>/dev/null; then echo '[vrfrida] the game closed before the delay ran out' >> \"$LOG\"; exit 1; fi\n" +
                 "echo \"[vrfrida] $(date '+%H:%M:%S') frida-inject -p $pid -R " + (v8 ? "v8" : "qjs") + "\" >> \"$LOG\"\n" +
@@ -388,10 +460,7 @@ final class Core {
 
     /** killing frida-inject unloads the script, so this also takes the menu out of the game */
     void stopInjector(String pkg, boolean say) {
-        String pf = Root.q(Paths.pidFile(pkg).getPath());
-        Root.Result r = Root.sh(
-                "p=$(cat " + pf + " 2>/dev/null)\n" +
-                "if [ -n \"$p\" ] && kill -0 $p 2>/dev/null; then pkill -P $p; kill $p; rm -f " + pf + "; echo stopped; fi");
+        Root.Result r = Root.sh(stopSh(Paths.pidFile(pkg), true) + " && echo stopped");
         if (say) log.log(r.out.contains("stopped") ? "stopped the injector, the menu is unloaded" : "no injector was running for " + pkg);
     }
 
@@ -477,9 +546,11 @@ final class Core {
         return dst;
     }
 
-    boolean libWatcherRunning() {
-        Root.Result r = Root.sh("p=$(cat " + Root.q(libsPidFile().getPath()) + " 2>/dev/null); [ -n \"$p\" ] && kill -0 $p 2>/dev/null && echo yes");
-        return r.out.trim().equals("yes");
+    boolean libWatcherRunning() { return Root.alive(libsPidFile()); }
+
+    /** shell: kill the watcher whose pid is in pidFile (and its children if asked), remove the file. true only if one was running */
+    static String stopSh(File pidFile, boolean children) {
+        return "if " + Root.aliveTest(pidFile) + "; then " + (children ? "pkill -P $p; " : "") + "kill $p; rm -f " + Root.q(pidFile.getPath()) + "; else rm -f " + Root.q(pidFile.getPath()) + "; false; fi";
     }
 
     /** (re)start the watcher if any game has libs, stop it if none do. Restarted on every app start: the injector path changes with app updates */
@@ -525,9 +596,7 @@ final class Core {
     }
 
     void stopLibWatcher() {
-        String pf = Root.q(libsPidFile().getPath());
-        Root.sh("p=$(cat " + pf + " 2>/dev/null)\n" +
-                "if [ -n \"$p\" ] && kill -0 $p 2>/dev/null; then pkill -P $p; kill $p; fi; rm -f " + pf);
+        Root.sh(stopSh(libsPidFile(), true));
     }
 
     // ---- appsafety root-detection spoof (same hooks as ~/thing.sh) --------------------------------------
@@ -544,10 +613,7 @@ final class Core {
         catch (Exception e) { log.log("couldn't write the appsafety spoof script: " + e); }
     }
 
-    boolean spoofRunning() {
-        Root.Result r = Root.sh("p=$(cat " + Root.q(spoofPidFile().getPath()) + " 2>/dev/null); [ -n \"$p\" ] && kill -0 $p 2>/dev/null && echo yes");
-        return r.out.trim().equals("yes");
-    }
+    boolean spoofRunning() { return Root.alive(spoofPidFile()); }
 
     /**
      * Start a detached root watcher that injects the eternalized spoof into appsafety whenever it (re)spawns.
@@ -584,10 +650,7 @@ final class Core {
     }
 
     void stopSpoof(boolean say) {
-        String pf = Root.q(spoofPidFile().getPath());
-        Root.Result r = Root.sh(
-                "p=$(cat " + pf + " 2>/dev/null)\n" +
-                "if [ -n \"$p\" ] && kill -0 $p 2>/dev/null; then kill $p; rm -f " + pf + "; echo stopped; fi");
+        Root.Result r = Root.sh(stopSh(spoofPidFile(), false) + " && echo stopped");
         if (say) log.log(r.out.contains("stopped") ? "appsafety spoof watcher stopped (already-spoofed appsafety stays spoofed until it restarts)" : "no appsafety spoof watcher was running");
     }
 
@@ -632,12 +695,11 @@ final class Core {
         File f = new File(Paths.RUN, "vrshell_cursor.sh");
         // the script has this install's injector path in it: an app update changes it, so a watcher started by an older
         // install (stale path) is replaced; an up-to-date running one is left alone
-        String pf = Root.q(shellCursorPidFile().getPath());
-        Root.Result alive = Root.sh("p=$(cat " + pf + " 2>/dev/null); [ -n \"$p\" ] && kill -0 $p 2>/dev/null && echo yes");
+        boolean alive = Root.alive(shellCursorPidFile());
         String old = "";
         try { old = new String(Files.read(f), StandardCharsets.UTF_8); } catch (Exception ignored) {}
-        if (alive.out.trim().equals("yes") && old.equals(script)) return;
-        Root.sh("p=$(cat " + pf + " 2>/dev/null); if [ -n \"$p\" ] && kill -0 $p 2>/dev/null; then pkill -P $p; kill $p; fi");
+        if (alive && old.equals(script)) return;
+        Root.sh(stopSh(shellCursorPidFile(), true));
         try {
             Files.write(shellCursorScript(), Files.readAsset(ctx, "vrshell_cursor.js").getBytes(StandardCharsets.UTF_8));
             Files.write(f, script.getBytes(StandardCharsets.UTF_8));
@@ -659,7 +721,9 @@ final class Core {
         File tmp = new File(Paths.RUN, pkg + ".settings.json");
         try { Files.write(tmp, text.getBytes(StandardCharsets.UTF_8)); } catch (Exception e) { return false; }
         String dst = settingsPath(pkg);
-        Root.Result r = Root.sh("mkdir -p " + Root.q(Paths.gameFiles(pkg)) + " && cp -f " + Root.q(tmp.getPath()) + " " + Root.q(dst) + " && echo ok");
+        Root.Result r = Root.sh("mkdir -p " + Root.q(Paths.gameFiles(pkg)) + " && cp -f " + Root.q(tmp.getPath()) + " " + Root.q(dst) +
+                // root's cp leaves a new file owned by root: the menu then can't save its settings
+                " && u=$(stat -c %u /data/data/" + Root.q(pkg) + ") && chown $u:$u " + Root.q(dst) + " && echo ok");
         tmp.delete();
         return r.out.contains("ok");
     }

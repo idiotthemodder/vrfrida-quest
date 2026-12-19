@@ -10,6 +10,7 @@ final class Paths {
     static final File SOUNDS = new File(ROOT, "sounds");
     static final File SOUND_CACHE = new File(ROOT, ".sound_cache");
     static final File PATTERNS = new File(ROOT, "patterns");
+    static final File FONTS = new File(ROOT, "fonts");                  // fonts shared by the menu between games (menu > Text & Spacing)
     static final File BRIDGES = new File(ROOT, "bridges");
     static final File AGENTS = new File(ROOT, "agents");
     static final File LOGS = new File(ROOT, "logs");

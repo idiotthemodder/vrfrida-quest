@@ -152,7 +152,7 @@ final class UiSfx {
         }
     }
 
-    /** packs: soft (marimba), glass (FM bell), wood (plucked string), retro (filtered square), bubble, scifi, minimal */
+    /** packs: material (rounded tock), soft (marimba), glass (FM bell), wood (plucked string), retro (filtered square), bubble, scifi, minimal */
     static short[] render(String pack, String name) {
         N[] notes = score(name);
         boolean longTail = pack.equals("glass") || pack.equals("scifi");
@@ -199,6 +199,13 @@ final class UiSfx {
                         mph += 2 * Math.PI * f * 1.007 / RATE;
                         v = 0.6 * Math.sin(ph + 0.3 * Math.sin(t * 2 * Math.PI * 7)) + 0.4 * Math.sin(mph);
                         env = Math.exp(-t * (boot ? 1.4 : 5));
+                        break;
+                    }
+                    case "material": {   // Material: a rounded "tock" (pitch settles down into the note), soft felt tap on top, dry
+                        mph += 2 * Math.PI * f * (1 + 0.5 * Math.exp(-t * 90)) / RATE;
+                        v = Math.sin(mph) + 0.25 * Math.sin(2 * mph) * Math.exp(-t * 60);
+                        if (t < 0.004) v += (rnd.nextDouble() * 2 - 1) * 0.45 * (1 - t / 0.004);
+                        env = Math.exp(-t * (boot ? 2.2 : 2.6 / Math.max(0.03, x.len)));
                         break;
                     }
                     case "minimal": {    // very short, low and dry: just a soft tap

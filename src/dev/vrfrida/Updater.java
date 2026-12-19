@@ -32,12 +32,15 @@ import java.util.TimeZone;
  * ("v7" or "7"), the asset vrfrida.apk is the new app (must be signed with the same key as this install, checked before
  * installing), an optional asset menu.js replaces /sdcard/vrfrida/menu.js when it is newer than the local file.
  * The repo has to be public (the app has no GitHub token). questapp/release.sh makes the releases.
+ * Beta channel: GitHub pre-releases ("v18-beta", release.sh --beta) are offered only to installs with beta updates on.
+ * versionCode = N*100 + beta number for "vN-betaB", N*100 + 99 for stable "vN", so v18-beta2 < v18 < v19-beta1.
+ * A tag whose first number is >= 1000 is a raw versionCode (v1802-beta2: read right by v18-beta1, which only knew "first number").
  */
 final class Updater {
     static final String ACTION_RESULT = "dev.vrfrida.SELF_UPDATE_RESULT";
 
     static final class Release {
-        int version; String tag, apkUrl, menuUrl, notes; long apkSize, published;
+        int version; String tag, apkUrl, menuUrl, notes; long apkSize, published; boolean prerelease;
     }
 
     final Activity act;
@@ -48,7 +51,14 @@ final class Updater {
 
     static String repo(Context c) { return Settings.prefs(c).getString("updateRepo", BuildInfo.UPDATE_REPO).trim(); }
     static void setRepo(Context c, String r) { Settings.prefs(c).edit().putString("updateRepo", r.trim()).apply(); }
+    /** beta channel on: a beta build defaults to it so a tester keeps getting betas */
+    static boolean beta(Context c) { return Settings.prefs(c).getBoolean("betaUpdates", BuildInfo.BETA); }
+    static void setBeta(Context c, boolean on) { Settings.prefs(c).edit().putBoolean("betaUpdates", on).apply(); }
     static boolean validRepo(String r) { return r.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"); }
+
+    String installedName() {
+        try { return act.getPackageManager().getPackageInfo(act.getPackageName(), 0).versionName; } catch (Exception e) { return "?"; }
+    }
 
     long installedVersion() {
         try {
@@ -67,9 +77,17 @@ final class Updater {
         return c;
     }
 
-    /** background thread. null = no release / error (logged) */
-    Release latest(String repo) {
+    /** background thread. null = no release / error (logged). beta: the newest release with an apk, pre-releases included */
+    Release latest(String repo, boolean beta) {
         if (!validRepo(repo)) { log.log("update repo must look like owner/name (got \"" + repo + "\")"); return null; }
+        if (beta) {
+            java.util.List<Release> all = history(repo, 20);
+            if (all == null) return null;
+            Release best = null;
+            for (Release r : all) if (r.apkUrl != null && (best == null || r.version > best.version)) best = r;
+            if (best == null) log.log("no releases with vrfrida.apk in github.com/" + repo);
+            return best;
+        }
         try {
             HttpURLConnection c = open("https://api.github.com/repos/" + repo + "/releases/latest");
             int code = c.getResponseCode();
@@ -77,24 +95,58 @@ final class Updater {
             if (code != 200) { log.log("GitHub answered " + code + " for " + repo + (code == 403 ? " (rate limited, try again in an hour)" : "")); return null; }
             JSONObject o;
             try (InputStream in = c.getInputStream()) { o = new JSONObject(new String(Files.readAll(in), "UTF-8")); }
-            Release r = new Release();
-            r.tag = o.optString("tag_name", "");
-            String digits = r.tag.replaceAll("[^0-9]", "");
-            r.version = digits.isEmpty() ? 0 : Integer.parseInt(digits.length() > 9 ? digits.substring(0, 9) : digits);
-            r.notes = o.optString("body", "").trim();
-            r.published = parseTime(o.optString("published_at", ""));
-            JSONArray as = o.optJSONArray("assets");
-            if (as != null) for (int i = 0; i < as.length(); i++) {
-                JSONObject a = as.getJSONObject(i);
-                String n = a.optString("name");
-                if (n.equals("vrfrida.apk")) { r.apkUrl = a.optString("browser_download_url"); r.apkSize = a.optLong("size"); }
-                else if (n.equals("menu.js")) r.menuUrl = a.optString("browser_download_url");
-            }
-            return r;
+            return parse(o);
         } catch (Exception e) {
             log.log("update check failed: " + e.getMessage());
             return null;
         }
+    }
+
+    /** background thread: the newest releases (drafts left out), for the release notes list. null = error (logged) */
+    java.util.List<Release> history(String repo, int n) {
+        if (!validRepo(repo)) return null;
+        try {
+            HttpURLConnection c = open("https://api.github.com/repos/" + repo + "/releases?per_page=" + n);
+            int code = c.getResponseCode();
+            if (code != 200) { log.log("GitHub answered " + code + " for the release list of " + repo + (code == 403 ? " (rate limited, try again in an hour)" : "")); return null; }
+            JSONArray a;
+            try (InputStream in = c.getInputStream()) { a = new JSONArray(new String(Files.readAll(in), "UTF-8")); }
+            java.util.List<Release> out = new java.util.ArrayList<>();
+            for (int i = 0; i < a.length(); i++) if (!a.getJSONObject(i).optBoolean("draft")) out.add(parse(a.getJSONObject(i)));
+            return out;
+        } catch (Exception e) {
+            log.log("release notes failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    static Release parse(JSONObject o) throws Exception {
+        Release r = new Release();
+        r.version = versionCode(o.optString("tag_name", ""));
+        // shown as the release title ("v18 beta-2"), the tag only when there is no title
+        String name = o.optString("name", "").replaceFirst("(?i)^vrfrida\\s+", "").trim();
+        r.tag = name.isEmpty() ? o.optString("tag_name", "") : name;
+        r.notes = o.optString("body", "").trim();
+        r.published = parseTime(o.optString("published_at", ""));
+        JSONArray as = o.optJSONArray("assets");
+        if (as != null) for (int i = 0; i < as.length(); i++) {
+            JSONObject a = as.getJSONObject(i);
+            String n = a.optString("name");
+            if (n.equals("vrfrida.apk")) { r.apkUrl = a.optString("browser_download_url"); r.apkSize = a.optLong("size"); }
+            else if (n.equals("menu.js")) r.menuUrl = a.optString("browser_download_url");
+        }
+        r.prerelease = o.optBoolean("prerelease");
+        return r;
+    }
+
+    /** tag -> versionCode (see the class comment) */
+    static int versionCode(String tag) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{1,9})(?:\\D*?beta[-_ ]?(\\d*))?", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(tag);
+        if (!m.find()) return 0;
+        int n = Integer.parseInt(m.group(1));
+        if (n >= 1000) return n;
+        if (m.group(2) == null) return n * 100 + 99;
+        return n * 100 + (m.group(2).isEmpty() ? 1 : Math.min(98, Integer.parseInt(m.group(2))));
     }
 
     static long parseTime(String iso) {
@@ -108,12 +160,12 @@ final class Updater {
     /** background thread: what's new, said in the log. returns the release if it is newer than this install */
     Release check(boolean quiet) {
         String repo = repo(act);
-        if (repo.isEmpty()) { if (!quiet) log.log("no update repo set (Log tab -> Updates)"); return null; }
-        Release r = latest(repo);
+        if (repo.isEmpty()) { if (!quiet) log.log("no update repo set (Updates tab)"); return null; }
+        Release r = latest(repo, beta(act));
         if (r == null) return null;
         long have = installedVersion();
         if (r.version > have && r.apkUrl != null) {
-            log.log("update available: " + r.tag + " (you have version " + have + "). Press Update in the Log tab");
+            log.log((r.prerelease ? "beta " : "") + "update available: " + r.tag + " (you have version " + have + "). Press Update on the Updates tab");
             if (!r.notes.isEmpty()) log.log("  " + r.notes.replace("\n", "\n  "));
             return r;
         }
@@ -142,9 +194,9 @@ final class Updater {
         if (!tmp.renameTo(dst)) throw new Exception("couldn't save " + dst);
     }
 
-    /** background thread: download, check the signature, hand to the installer (Android asks to confirm) */
-    void update(Release r) throws Exception {
-        if (!act.getPackageManager().canRequestPackageInstalls()) {
+    /** background thread: download, check the signature, install: silently with root, else through Android's installer (it asks to confirm) */
+    void update(Release r, boolean root) throws Exception {
+        if (!root && !act.getPackageManager().canRequestPackageInstalls()) {
             log.log("allow \"Install unknown apps\" for vrfrida, then press Update again");
             act.runOnUiThread(() -> act.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     android.net.Uri.parse("package:" + act.getPackageName()))));
@@ -166,7 +218,31 @@ final class Updater {
         if (neu == null || !act.getPackageName().equals(neu.packageName)) { apk.delete(); throw new Exception("the downloaded file isn't a vrfrida apk"); }
         PackageInfo mine = pm.getPackageInfo(act.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
         if (!sameSigner(mine, neu)) { apk.delete(); throw new Exception("the release is signed with a different key than this install, not installing it"); }
+        if (root && rootInstall(apk)) return;
         install(apk);
+    }
+
+    static final String ROOT_APK = "/data/local/tmp/vrfrida-update.apk", ROOT_LOG = "/data/local/tmp/vrfrida-update.log";
+
+    /**
+     * root: pm install with no prompt, then reopen vrfrida. Runs detached (setsid + nohup) because installing kills this
+     * process and the su shell with it. A failure is left in ROOT_LOG for the next start (lastRootInstallError)
+     */
+    boolean rootInstall(File apk) {
+        String pkg = act.getPackageName();
+        Root.Result res = Root.sh("cp " + Root.q(apk.getPath()) + " " + ROOT_APK + " && chmod 644 " + ROOT_APK + " && rm -f " + ROOT_LOG
+                + " && (nohup setsid sh -c 'sleep 1; pm install -r " + ROOT_APK + " > " + ROOT_LOG + " 2>&1; am start -n " + pkg + "/.MainActivity; rm -f " + ROOT_APK + "'"
+                + " </dev/null >/dev/null 2>&1 &) && echo started");
+        if (!res.out.contains("started")) { log.log("root install didn't start (" + res.out + "), using Android's installer"); return false; }
+        log.log("installing the update with root (no prompt): vrfrida closes and opens again by itself");
+        return true;
+    }
+
+    /** the last root install's pm output if it failed, else null (and the log is removed) */
+    static String lastRootInstallError() {
+        Root.Result r = Root.sh("[ -f " + ROOT_LOG + " ] && cat " + ROOT_LOG + "; rm -f " + ROOT_LOG);
+        String out = r.out.trim();
+        return out.isEmpty() || out.contains("Success") ? null : out;
     }
 
     static boolean sameSigner(PackageInfo a, PackageInfo b) {
