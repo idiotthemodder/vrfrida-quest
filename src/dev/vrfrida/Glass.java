@@ -145,6 +145,15 @@ final class Glass {
 
     static void clear() { hosts.clear(); }
 
+    /** registers every glass panel in a kept view tree again (a reused tab body after clear()) */
+    static void registerTree(View v) {
+        if (v.getBackground() instanceof Pane) register(v);
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) registerTree(g.getChildAt(i));
+        }
+    }
+
     /** the glass surface itself. radii: 8 values like GradientDrawable.setCornerRadii */
     static final class Pane extends Drawable {
         final float[] radii;

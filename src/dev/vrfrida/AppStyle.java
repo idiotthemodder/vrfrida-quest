@@ -28,8 +28,29 @@ final class AppStyle {
     static final String[] NAV = {"left", "right", "top", "bottom"};
     static final String[] NAV_LABELS = {"Rail on the left", "Rail on the right", "Tabs on top", "Tabs at the bottom"};
 
-    static final String[] FONTS = {"sans-serif", "sans-serif-condensed", "serif", "monospace", "sans-serif-light"};
-    static final String[] FONT_LABELS = {"Sans", "Condensed", "Serif", "Mono", "Light"};
+    // asset:<name> = a variable font bundled in assets/fonts/<name>.ttf (weights come from its wght axis)
+    static final String[] FONTS = {"sans-serif", "sans-serif-condensed", "serif", "monospace", "sans-serif-light",
+            "asset:ShantellSans", "asset:Lexend", "asset:Nunito", "asset:Comfortaa", "asset:SpaceGrotesk", "asset:Outfit",
+            "asset:Fredoka", "asset:Quicksand", "asset:JetBrainsMono", "asset:PixelifySans"};
+    static final String[] FONT_LABELS = {"Sans", "Condensed", "Serif", "Mono", "Light",
+            "Shantell Sans", "Lexend", "Nunito", "Comfortaa", "Space Grotesk", "Outfit",
+            "Fredoka", "Quicksand", "JetBrains Mono", "Pixelify Sans"};
+
+    /** set once from MainActivity.onCreate so bundled fonts can load */
+    static android.content.res.AssetManager assets;
+    static final Map<String, Typeface> FONT_CACHE = new java.util.HashMap<>();
+
+    /** a bundled variable font at one weight; falls back to system sans when it can't load */
+    static Typeface asset(String name, int weight) {
+        String k = name + "@" + weight;
+        Typeface t = FONT_CACHE.get(k);
+        if (t != null) return t;
+        try { t = new Typeface.Builder(assets, "fonts/" + name + ".ttf").setFontVariationSettings("'wght' " + weight).setWeight(weight).build(); }
+        catch (Exception e) { t = null; }
+        if (t == null) t = Typeface.create("sans-serif", weight >= 600 ? Typeface.BOLD : Typeface.NORMAL);
+        FONT_CACHE.put(k, t);
+        return t;
+    }
 
     static final String[] BGS = {"material", "off", "ribbons", "stars", "aurora", "blobs", "particles", "waves", "spiral", "grid", "menu"};
     static final String[] BG_LABELS = {"Material shapes (new)", "Off (flat)", "Aurora", "Stars", "Glow", "Blobs", "Particles", "Waves", "Spiral", "Synthwave grid", "Synced menu background"};
@@ -93,13 +114,14 @@ final class AppStyle {
 
     Typeface typeface(boolean medium) {
         String f = font();
+        if (f.startsWith("asset:")) return asset(f.substring(6), medium ? 500 : 400);
         if (medium && f.equals("sans-serif")) return Typeface.create("sans-serif-medium", Typeface.NORMAL);
         if (medium && f.equals("sans-serif-light")) return Typeface.create("sans-serif", Typeface.NORMAL);
         return Typeface.create(f, medium ? Typeface.BOLD : Typeface.NORMAL);
     }
 
     /** M3 Expressive "emphasized" type: the same family one weight up (bold for medium roles) */
-    Typeface emphasized() { return Typeface.create(Typeface.create(font().equals("sans-serif-light") ? "sans-serif" : font(), Typeface.NORMAL), 700, false); }
+    Typeface emphasized() { if (font().startsWith("asset:")) return asset(font().substring(6), 700); return Typeface.create(Typeface.create(font().equals("sans-serif-light") ? "sans-serif" : font(), Typeface.NORMAL), 700, false); }
 
     void put(String k, Object v) { try { o.put(k, v); } catch (Exception ignored) {} }
 

@@ -66,6 +66,8 @@ def main():
         "const ref = (v: any) => ({ v }); const style: any = { colors: {} }; const C: any = style.colors;",
         "const WINDOW_PATTERN = true; let pluginDir = ''; const listJs = (..._a: any[]): string[] => [];",
         block(src, "function hsv(", "hsv()"),
+        # M3 state-layer strengths, used by the theme registry's colorsFromM3
+        (re.search(r"^const M3_HOVER = .*$", src, re.M) or re.match("", "")).group(0),
         cut(src, "const LEGACY_COLORS", "\tconst style = {", "legacy colors"),
         cut(src, "type RGB = number[];", "const themeCache", "theme registry"),
         cut(src, "const PAT_N = 384", "const CIRC_N", "spiral pattern"),

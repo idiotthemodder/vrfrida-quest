@@ -51,6 +51,7 @@ cp assets/appsafety_spoof.js "$OUT/assets/appsafety_spoof.js"
 # agent for com.oculus.vrshell (hides the Quest cursor over vrfrida), bundles frida-java-bridge
 [ -d shellagent/node_modules/frida-java-bridge ] || (cd shellagent && npm install --no-audit --no-fund --silent)
 frida-compile shellagent/vrshell_cursor.js -o "$OUT/assets/vrshell_cursor.js" -S -B iife -T none
+cp -r assets/fonts "$OUT/assets/fonts"   # bundled app fonts (Customize > Font)
 cp assets/sysmic.js "$OUT/assets/sysmic.js"   # system-wide mic soundboard (injected into audioserver)
 cp "$MODS/store/scan_rules.json" "$OUT/assets/scan_rules.json"   # store safety scan rules (the app also downloads newer ones)
 # patchkey/ is NOT bundled: the app makes / loads a per-device key (ApkPatch.keyDir)

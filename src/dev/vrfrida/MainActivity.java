@@ -56,12 +56,12 @@ import java.util.concurrent.Executors;
 /** the app, drawn to look like UniversalMenu (same themes, backgrounds and widgets) */
 public class MainActivity extends Activity {
     // pages (what `tab` holds); the nav shows GROUPS, a group with several pages gets sub tabs in the title bar
-    static final String[] TABS = {"Library", "Plugins", "Store", "In-game menu", "App log", "Device info", "Logcat", "Mic", "Tools", "This app", "Updates"};
-    static final int TAB_TOOLS = 8, TAB_CUSTOMIZE = 9, TAB_UPDATES = 10;
-    static final String[] GROUPS = {"Games", "Store", "Look", "Logs", "Tools", "Updates"};
-    static final String[] GROUP_ICONS = {"games", "store", "palette", "article", "terminal", "sync"};
-    static final int[][] GROUP_PAGES = {{0, 1}, {2}, {3, TAB_CUSTOMIZE}, {4, 6}, {TAB_TOOLS, 7, 5}, {TAB_UPDATES}};
-    final int[] groupLast = {0, 2, 3, 4, TAB_TOOLS, TAB_UPDATES};   // the page each group opens on (the last one used)
+    static final String[] TABS = {"Library", "Plugins", "Store", "In-game menu", "App log", "Device info", "Logcat", "Sounds", "Tools", "This app", "Updates", "Voice changer", "Feedback", "Audio"};
+    static final int TAB_TOOLS = 8, TAB_CUSTOMIZE = 9, TAB_UPDATES = 10, TAB_VOICE = 11, TAB_FEEDBACK = 12, TAB_AUDIO = 13;
+    static final String[] GROUPS = {"Games", "Store", "Look", "Logs", "Soundboard", "Tools", "Updates"};
+    static final String[] GROUP_ICONS = {"games", "store", "palette", "article", "mic", "terminal", "sync"};
+    static final int[][] GROUP_PAGES = {{0, 1}, {2}, {3, TAB_CUSTOMIZE}, {4, 6}, {7, TAB_VOICE, TAB_FEEDBACK, TAB_AUDIO}, {TAB_TOOLS, 5}, {TAB_UPDATES}};
+    final int[] groupLast = {0, 2, 3, 4, 7, TAB_TOOLS, TAB_UPDATES};   // the page each group opens on (the last one used)
 
     static int group(int page) {
         for (int g = 0; g < GROUP_PAGES.length; g++) for (int pg : GROUP_PAGES[g]) if (pg == page) return g;
@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
 
     // ================================================================ lifecycle
     @Override protected void onCreate(Bundle b) {
+        AppStyle.assets = getAssets();
         super.onCreate(b);
         core = new Core(this, this::log);
         sysMic = new SysMic(this, core);
@@ -307,7 +308,7 @@ public class MainActivity extends Activity {
         ui.post(() -> {
             if (newSig.equals(shownSig)) { updateStatusLine(); return; }     // nothing changed: don't rebuild (it eats taps)
             shownSig = newSig;
-            if (tab == 0 && gameList != null) { fillGameList(); refreshDetailHeader(); updateStatusLine(); }
+            if (tab == 0 && gameList != null) { fillGameList(); refreshDetailHeader(); updateStatusLine(); dropOtherTabs(); }
             else rebuild();
         });
     }
@@ -347,7 +348,7 @@ public class MainActivity extends Activity {
                 if (sel != g) return;
                 gameCfg = c;
                 gameCfgState = text.trim().isEmpty() ? "no settings.json yet: showing the menu defaults (saved on first change)" : "loaded from the game";
-                if (tab == 3) rebuild();
+                refreshTab(3);
             });
         });
     }
@@ -830,17 +831,12 @@ public class MainActivity extends Activity {
             }, false);
             return;
         }
-        job("launch + inject", g -> {
-            File agent = core.prepare(g.ai, cfg, false);
-            if (cfg.authSpoof) { core.startSpoof(true); log("auth spoof armed (appsafety)"); }
-            core.startInjector(g.ai.packageName, agent, cfg.delay, cfg.v8);
-            Stats.inject(this, g.ai.packageName);
-            log("launching " + g.label + ", the menu loads " + cfg.delay + "s after it opens");
-            core.launch(g.ai.packageName, true);
-        });
+        if (reinjectGuard()) return;
+        injectJob("launch + inject", false, cfg.delay);
     }
 
     void injectNow() {
+        if (reinjectGuard()) return;
         job("inject now", g -> {
             if (core.pidOf(g.ai.packageName).isEmpty()) throw new Exception(g.label + " isn't running, use Launch + inject");
             File agent = core.prepare(g.ai, cfg, false);
@@ -848,6 +844,33 @@ public class MainActivity extends Activity {
             core.startInjector(g.ai.packageName, agent, 0, cfg.v8);
             Stats.inject(this, g.ai.packageName);
             log("injecting now, switch back to the game");
+        });
+    }
+
+    /** launch with root but no menu: for playing a game vanilla, or getting it to its own menu first */
+    void launchNoMenu() {
+        job("launch (no menu)", g -> { core.launch(g.ai.packageName, true); log("launched " + g.label + " without the menu"); });
+    }
+
+    /** the game already has the menu: a 2nd inject stacks a 2nd menu (killing frida-inject won't remove one), so restart it. true = a dialog is up, caller stops. */
+    boolean reinjectGuard() {
+        if (sel == null || !sel.injected) return false;
+        confirm("Restart " + sel.label + "?",
+                "The menu is already loaded. Injecting again stacks a second menu. This force-stops " + sel.label + " and launches it fresh with the menu.",
+                "Restart + inject", () -> injectJob("restart + inject", true, cfg.delay));
+        return true;
+    }
+
+    /** the shared root launch + inject: optionally force-stop the game first, then inject the menu `delay`s after it opens */
+    void injectJob(String what, boolean killFirst, int delay) {
+        job(what, g -> {
+            if (killFirst) { String out = Root.sh(core.killScript(g.ai.packageName)).out.trim(); if (!out.isEmpty()) log(out); }
+            File agent = core.prepare(g.ai, cfg, false);
+            if (cfg.authSpoof) { core.startSpoof(true); log("auth spoof armed (appsafety)"); }
+            core.startInjector(g.ai.packageName, agent, delay, cfg.v8);
+            Stats.inject(this, g.ai.packageName);
+            log((killFirst ? "relaunching " : "launching ") + g.label + ", the menu loads " + delay + "s after it opens");
+            core.launch(g.ai.packageName, true);
         });
     }
 
@@ -900,7 +923,7 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis();
         if (Updater.repo(this).isEmpty() || now - sp.getLong("updateCheckedAt", 0) < 6 * 3600_000L) return;
         sp.edit().putLong("updateCheckedAt", now).apply();
-        new Thread(() -> { Updater.Release r = updater.check(true); if (r != null) ui.post(() -> { update = r; if (tab == TAB_UPDATES) rebuild();
+        new Thread(() -> { Updater.Release r = updater.check(true); if (r != null) ui.post(() -> { update = r; refreshTab(TAB_UPDATES);
             if (rootOk) autoInstall(r);
             else snack((r.prerelease ? "Beta " : "Update ") + r.tag + " is out", "Update", this::installUpdate); }); }).start();
     }
@@ -908,7 +931,7 @@ public class MainActivity extends Activity {
     void checkUpdate() {
         dev.vrfrida.Settings.prefs(this).edit().putLong("updateCheckedAt", System.currentTimeMillis()).apply();
         log("checking github.com/" + Updater.repo(this) + " for updates");
-        new Thread(() -> { Updater.Release r = updater.check(false); ui.post(() -> { update = r; if (tab == TAB_UPDATES) rebuild(); }); }).start();
+        new Thread(() -> { Updater.Release r = updater.check(false); ui.post(() -> { update = r; refreshTab(TAB_UPDATES); }); }).start();
     }
 
     boolean resumed;
@@ -946,7 +969,7 @@ public class MainActivity extends Activity {
         String repo = Updater.repo(this);
         new Thread(() -> {
             java.util.List<Updater.Release> l = updater.history(repo, 15);
-            ui.post(() -> { releasesLoading = false; releases = l == null ? new java.util.ArrayList<>() : l; if (tab == TAB_UPDATES) rebuild(); });
+            ui.post(() -> { releasesLoading = false; releases = l == null ? new java.util.ArrayList<>() : l; refreshTab(TAB_UPDATES); });
         }).start();
     }
 
@@ -1433,11 +1456,31 @@ public class MainActivity extends Activity {
     }
 
     // ================================================================ build
+    // tab bodies stay built between tab switches (goTab reuses them); rebuild() means "state changed", so it drops them all
+    final View[] bodyCache = new View[TABS.length];
+    final Object[][] bodyFields = new Object[TABS.length][];
+
+    /** tabs whose builders read live data with no refresh hook (info, logcat, sounds queue, audio tracks) always rebuild */
+    boolean cacheable(int t) { return t != 5 && t != 6 && t != 7 && t != TAB_AUDIO; }
+
+    /** a tab's data changed: redraw it if it's on screen, else forget its kept body so the next visit builds it fresh */
+    void refreshTab(int t) { if (tab == t) rebuild(); else { bodyCache[t] = null; bodyFields[t] = null; } }
+
+    /** the screen updated in place: every other kept body may show the old state */
+    void dropOtherTabs() { for (int i = 0; i < bodyCache.length; i++) if (i != tab) { bodyCache[i] = null; bodyFields[i] = null; } }
+
     void rebuild() {
+        java.util.Arrays.fill(bodyCache, null);
+        java.util.Arrays.fill(bodyFields, null);
+        build(false);
+    }
+
+    @SuppressWarnings("unchecked")
+    void build(boolean reuse) {
         if (tabScroll != null) scrollY[tab] = tabScroll.getScrollY();
         C = colorsNow();
         actions.clear();
-        logView = null; miniLog = null; gameList = null; detailHeader = null;
+        logView = null; miniLog = null; gameList = null; detailHeader = null; crashView = null;
         logSig = "";
 
         Glass.clear();
@@ -1460,8 +1503,25 @@ public class MainActivity extends Activity {
         tabScroll = new ScrollView(this);
         tabScroll.setFillViewport(true);
         tabScroll.setVerticalScrollBarEnabled(true);
-        View body = tab == 0 ? gamesTab() : tab == 1 ? pluginsTab() : tab == 2 ? storeTab() : tab == 3 ? lookTab() : tab == 4 ? logTab() : tab == 5 ? infoTab() : tab == 6 ? logcatTab() : tab == 7 ? micTab() : tab == TAB_TOOLS ? toolsTab() : tab == TAB_UPDATES ? updatesTab() : customizeTab();
-        groupRows(body);
+        int firstAction = actions.size();
+        // the Store tab reloads its index after 10 min when built, so a stale one isn't reused
+        boolean storeStale = tab == 2 && System.currentTimeMillis() - store.indexAt > 10 * 60_000L;
+        View body = reuse && !storeStale ? bodyCache[tab] : null;
+        if (body != null) {
+            if (body.getParent() instanceof ViewGroup) ((ViewGroup) body.getParent()).removeView(body);
+            Object[] f = bodyFields[tab];
+            logView = (TextView) f[0]; miniLog = (TextView) f[1]; gameList = (LinearLayout) f[2]; detailHeader = (TextView) f[3]; crashView = (TextView) f[4];
+            for (View x : (List<View>) f[5]) { x.setEnabled(!busy); x.setAlpha(busy ? 0.38f : 1f); actions.add(x); }
+            Glass.registerTree(body);   // Glass.clear() above dropped its panels
+            refreshDetailHeader();
+        } else {
+            body = tab == 0 ? gamesTab() : tab == 1 ? pluginsTab() : tab == 2 ? storeTab() : tab == 3 ? lookTab() : tab == 4 ? logTab() : tab == 5 ? infoTab() : tab == 6 ? logcatTab() : tab == 7 ? micTab() : tab == TAB_VOICE ? voiceTab() : tab == TAB_FEEDBACK ? feedbackTab() : tab == TAB_AUDIO ? audioTab() : tab == TAB_TOOLS ? toolsTab() : tab == TAB_UPDATES ? updatesTab() : customizeTab();
+            groupRows(body);
+            if (cacheable(tab)) {
+                bodyCache[tab] = body;
+                bodyFields[tab] = new Object[]{logView, miniLog, gameList, detailHeader, crashView, new ArrayList<>(actions.subList(firstAction, actions.size()))};
+            }
+        }
         tabScroll.addView(body);
         tabScroll.setClipToPadding(false);
         tabScroll.setVerticalScrollBarEnabled(false);
@@ -1586,7 +1646,7 @@ public class MainActivity extends Activity {
                 pill.addView(b, bp);
             }
             item.addView(pill, new LinearLayout.LayoutParams(dp(56), dp(32)));
-            if (on && navAnim && st.motion()) { pill.setScaleX(0.35f); pill.animate().scaleX(1f).setDuration(mt(420)).setInterpolator(spring()).start(); }
+            if (on) navPill(pill);
             if (labels) {
                 TextView lb = text(GROUPS[i], 12, on ? m3("onSurface") : m3("onSurfaceVariant"));
                 lb.setGravity(Gravity.CENTER);
@@ -1631,7 +1691,7 @@ public class MainActivity extends Activity {
             b.setOnClickListener(x -> goTab(k));
             b.setTooltipText(GROUPS[i]);
             pressMotion(b);
-            if (on && navAnim && st.motion()) { b.setScaleX(0.6f); b.animate().scaleX(1f).setDuration(mt(420)).setInterpolator(spring()).start(); }
+            if (on) navPill(b);
             LinearLayout.LayoutParams p = lp(-2, -2, 0);
             p.setMargins(dp(2), 0, dp(2), 0);
             bar.addView(b, p);
@@ -1725,12 +1785,13 @@ public class MainActivity extends Activity {
         if (tab == k) return;
         flushSave();
         if (tabScroll != null) scrollY[tab] = tabScroll.getScrollY();
+        if (st.motion() && curNavPill != null && curNavPill.isAttachedToWindow()) { curNavPill.getLocationOnScreen(navPillFromLoc); pendingPillSlide = true; }
         motionDir = k > tab ? 1 : -1;
         tab = k;
         groupLast[group(k)] = k;
         sfx.tab(k);
         animateNext = true; navAnim = true;
-        rebuild();
+        build(true);
     }
 
     // ---------------------------------------------------------------- Games tab
@@ -1917,8 +1978,8 @@ public class MainActivity extends Activity {
         LinearLayout r1 = hbox();
         r1.setPadding(0, dp(8), 0, 0);
         r1.addView(splitButton(rootOk ? "Launch + inject" : "Launch", "play", v -> launchAndInject(),
-                rootOk ? new String[]{"Inject now (game already open)", "Unload menu"} : null, new String[]{"bolt", "stop"},
-                new Runnable[]{this::injectNow, () -> job("unload", g -> core.stopInjector(g.ai.packageName, true))}), lpm(0, -2, 1.6f, 3));
+                rootOk ? new String[]{"Inject now (game already open)", "Launch (no menu)", "Unload menu"} : null, new String[]{"bolt", "play", "stop"},
+                new Runnable[]{this::injectNow, this::launchNoMenu, () -> job("unload", g -> core.stopInjector(g.ai.packageName, true))}), lpm(0, -2, 1.6f, 3));
         if (rootOk) r1.addView(withIcon(dangerButton("Unload menu", v -> job("unload", g -> core.stopInjector(g.ai.packageName, true))), "stop"), lpm(0, -2, 1, 3));
         d.addView(r1);
         LinearLayout r2 = hbox();
@@ -2096,7 +2157,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             store.refresh();
             int w = store.updates(false).size();
-            ui.post(() -> { storeLoading = false; storeWaiting = w; showProgress(); if (tab == 2) rebuild(); });
+            ui.post(() -> { storeLoading = false; storeWaiting = w; showProgress(); refreshTab(2); });
         }).start();
     }
 
@@ -2938,26 +2999,23 @@ public class MainActivity extends Activity {
     volatile boolean sysMicOn;
     TextView sysMicStatus, sysMicLog;
 
-    View micTab() {
+    /** shared top of every Soundboard page: what the hook is doing + load / unload / status. null = no root (page says why) */
+    LinearLayout micPage(String title, String help) {
         LinearLayout d = vbox();
-        d.addView(text("Mic soundboard", 20, m3("onSurface")));
-        TextView h = text("Two ways to play your sounds through your microphone:\n"
-                + "  \u2022 In a game: open the menu \u203a Plugins \u203a mic soundboard (every game, root or no root). Turn on \"Mic soundboard\" for the game on the Games tab so your sounds get copied into it.\n"
-                + "  \u2022 Everywhere (root): below. vrfrida hooks the headset's audio service, so every app that records the mic gets the sound as your voice: Meta party chat, every game's voice chat, recorders.", 13, m3("onSurfaceVariant"));
+        d.addView(text(title, 20, m3("onSurface")));
+        TextView h = text(help, 13, m3("onSurfaceVariant"));
         h.setPadding(0, dp(4), 0, dp(4));
         d.addView(h);
         if (!rootOk) {
-            TextView w = text("System-wide needs root. Use the in-game one from the menu.", 14, col("NotifWarn"));
+            TextView w = text("This needs root (it hooks the headset's audio service). Without root use the in-game one: menu \u203a Plugins \u203a mic soundboard.", 14, col("NotifWarn"));
             w.setPadding(0, dp(8), 0, 0);
             d.addView(w);
             return d;
         }
-        android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
-        d.addView(section("Everywhere (root)"));
-        sysMicStatus = text(sysMicOn ? "hook loaded in audioserver" : "not loaded (Play loads it)", 13, sysMicOn ? col("NotifSuccess") : m3("onSurfaceVariant"));
+        sysMicStatus = text(sysMicOn ? "hook loaded in audioserver" : "hook not loaded (turning anything on loads it)", 13, sysMicOn ? col("NotifSuccess") : m3("onSurfaceVariant"));
         d.addView(sysMicStatus);
         LinearLayout b = hbox();
-        b.addView(withIcon(button("Stop sound", true, v -> io.execute(() -> { try { sysMic.stopSound(); } catch (Exception e) { log("mic: " + e.getMessage()); } stopPreview(); }), false), "stop"), lpm(0, -2, 1, 3));
+        b.addView(withIcon(button("Stop all", true, v -> micStopAll(), false), "stop"), lpm(0, -2, 1, 3));
         b.addView(withIcon(button(sysMicOn ? "Unload hook" : "Load hook", false, v -> io.execute(() -> {
             if (sysMicOn) { sysMic.stop(); sysMicOn = false; log("mic: audioserver hook unloaded"); }
             else micStart();
@@ -2965,14 +3023,62 @@ public class MainActivity extends Activity {
         }), true), sysMicOn ? "clear" : "bolt"), lpm(0, -2, 1, 3));
         b.addView(withIcon(button("Status", false, v -> io.execute(() -> { try { sysMic.status(); Thread.sleep(400); } catch (Exception e) { log("mic: " + e.getMessage()); } ui.post(this::refreshMicLog); }), false), "refresh"), lpm(0, -2, 1, 3));
         d.addView(b);
+        return d;
+    }
+
+    final List<File> micQueue = new ArrayList<>();
+    int micQueueGen;   // bumps on Stop all / Clear: cancels the pending "play the next one"
+
+    void micStopAll() {
+        micQueueGen++;
+        synchronized (micQueue) { micQueue.clear(); }
+        stopPreview();
+        io.execute(() -> { try { sysMic.stopSound(); } catch (Exception e) { log("mic: " + e.getMessage()); } });
+        rebuild();
+    }
+
+    /** plays the queue's first sound, then the next one when it ends (the length comes back from SysMic.play) */
+    void micQueueNext(int gen) {
+        if (gen != micQueueGen) return;
+        File f;
+        synchronized (micQueue) { if (micQueue.isEmpty()) return; f = micQueue.remove(0); }
+        io.execute(() -> {
+            double sec = micPlay(f);
+            ui.post(this::rebuild);
+            if (sec > 0) ui.postDelayed(() -> micQueueNext(gen), Math.round(sec * 1000) + 250);
+        });
+    }
+
+    View micTab() {
+        LinearLayout d = micPage("Soundboard", "Plays your sounds through your microphone everywhere: Meta party chat, every game's voice chat, recorders. "
+                + "vrfrida hooks the headset's audio service, so every app that records the mic gets the sound as your voice. "
+                + "(The in-game one is still in the menu \u203a Plugins \u203a mic soundboard.)");
+        if (!rootOk) return d;
+        android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
         d.addView(row("Volume", slider(pr.getFloat("micVol", 1f), 0, 10, 2, v -> { pr.edit().putFloat("micVol", v.floatValue()).apply(); micSettings(); })));
         d.addView(row("Mute real voice", checkbox(pr.getBoolean("micMute", false), "only the sound goes out while it plays", v -> { pr.edit().putBoolean("micMute", v).apply(); micSettings(); })));
-        d.addView(row("Loop", checkbox(pr.getBoolean("micLoop", false), "repeat until Stop sound", v -> { pr.edit().putBoolean("micLoop", v).apply(); micSettings(); })));
+        d.addView(row("Loop", checkbox(pr.getBoolean("micLoop", false), "repeat until Stop all (the queue waits on a looping sound)", v -> { pr.edit().putBoolean("micLoop", v).apply(); micSettings(); })));
         d.addView(row("Hear it myself", checkbox(pr.getBoolean("micHear", true), "also play it on the headset (apps never play your mic back to you)", v -> pr.edit().putBoolean("micHear", v).apply())));
 
         List<File> sounds = soundFiles();
+        List<File> q;
+        synchronized (micQueue) { q = new ArrayList<>(micQueue); }
+        d.addView(section("Queue (" + q.size() + ")"));
+        LinearLayout qb = hbox();
+        qb.addView(withIcon(button("Play queue", true, v -> micQueueNext(++micQueueGen), false), "play"), lpm(0, -2, 1, 3));
+        qb.addView(withIcon(button("Shuffle all in", false, v -> { List<File> all = new ArrayList<>(sounds); Collections.shuffle(all); synchronized (micQueue) { micQueue.addAll(all); } rebuild(); }, false), "sync"), lpm(0, -2, 1, 3));
+        qb.addView(withIcon(button("Random sound", false, v -> { if (!sounds.isEmpty()) { File f = sounds.get(new java.util.Random().nextInt(sounds.size())); io.execute(() -> micPlay(f)); } }, false), "star"), lpm(0, -2, 1, 3));
+        qb.addView(withIcon(button("Clear", false, v -> { micQueueGen++; synchronized (micQueue) { micQueue.clear(); } rebuild(); }, false), "delete"), lpm(0, -2, 1, 3));
+        d.addView(qb);
+        if (q.isEmpty()) d.addView(text("Empty: press Queue on sounds below, then Play queue. They play one after another.", 13, col("TextDisabled")));
+        for (int i = 0; i < q.size(); i++) d.addView(text((i + 1) + ". " + q.get(i).getName().replaceAll("\\.[^.]+$", ""), 13, m3("onSurfaceVariant")));
+
         d.addView(section("Sounds (" + sounds.size() + ")"));
-        if (sounds.isEmpty()) d.addView(text("No sounds yet: add some on the Games tab (Sounds \u203a Add sounds).", 13, col("TextDisabled")));
+        LinearLayout ab = hbox();
+        ab.addView(withIcon(button("Add sounds", false, v -> pickSounds(), true), "upload"), lpm(0, -2, 1, 3));
+        ab.addView(withIcon(button("Manage", false, v -> soundManager(), false), "article"), lpm(0, -2, 1, 3));
+        d.addView(ab);
+        if (sounds.isEmpty()) d.addView(text("No sounds yet: Add sounds above.", 13, col("TextDisabled")));
         for (File f : sounds) {
             LinearLayout r = hbox();
             r.setGravity(Gravity.CENTER_VERTICAL);
@@ -2980,11 +3086,217 @@ public class MainActivity extends Activity {
             TextView n = text(f.getName().replaceAll("\\.[^.]+$", ""), 14, m3("onSurface"));
             r.addView(n, lpm(0, -2, 1, 3));
             r.addView(withIcon(button("Play", false, v -> io.execute(() -> micPlay(f)), false), "play"), lpm(-2, -2, 0, 3));
+            r.addView(button("Queue", false, v -> { synchronized (micQueue) { micQueue.add(f); } rebuild(); }, false), lpm(-2, -2, 0, 3));
+            r.addView(button("Rename", false, v -> renameSound(f, this::rebuild), false), lpm(-2, -2, 0, 3));
             d.addView(r);
         }
         d.addView(section("Hook log"));
         sysMicLog = terminal(d, "cat " + SysMic.log().getPath(), 11);
         refreshMicLog();
+        return d;
+    }
+
+    // ---- voice changer: realistic = pitch and formants moved separately (see sysmic.js Voice) ----
+    // key, label, min, max, decimals, default
+    static final Object[][] VC_SLIDERS = {
+            {"pitch", "Pitch (semitones)", -12.0, 12.0, 1, 0.0},
+            {"formant", "Voice size (formants)", 0.6, 1.6, 2, 1.0},
+            {"shake", "Wobble", 0.0, 100.0, 0, 0.0},
+            {"radio", "Radio", 0.0, 1.0, 2, 0.0},
+            {"drive", "Distortion", 0.0, 1.0, 2, 0.0},
+            {"crush", "Bitcrush", 0.0, 1.0, 2, 0.0},
+            {"ring", "Robot buzz", 0.0, 1.0, 2, 0.0},
+            {"whisper", "Whisper", 0.0, 1.0, 2, 0.0},
+            {"echo", "Echo", 0.0, 1.0, 2, 0.0},
+            {"reverb", "Reverb", 0.0, 1.0, 2, 0.0},
+    };
+    // name, then key/value pairs (everything not named goes back to its default)
+    static final Object[][] VC_PRESETS = {
+            {"Deeper voice", "pitch", -4.0, "formant", 0.9}, {"Very deep", "pitch", -8.0, "formant", 0.8},
+            {"Woman", "pitch", 6.0, "formant", 1.17}, {"Man", "pitch", -6.0, "formant", 0.86},
+            {"Kid", "pitch", 8.0, "formant", 1.27}, {"Old person", "pitch", -2.0, "formant", 0.95, "shake", 35.0},
+            {"Giant", "pitch", -11.0, "formant", 0.72, "reverb", 0.25}, {"Demon", "pitch", -12.0, "formant", 0.75, "drive", 0.25, "reverb", 0.2},
+            {"Chipmunk", "pitch", 10.0, "formant", 1.5}, {"Robot", "mono", true, "monoHz", 110.0, "ring", 0.45, "crush", 0.15},
+            {"Radio", "radio", 0.85, "drive", 0.15}, {"Phone call", "radio", 0.55},
+            {"Megaphone", "radio", 1.0, "drive", 0.45}, {"Whisper", "whisper", 1.0},
+            {"Cave", "reverb", 0.6, "echo", 0.2}, {"Announcer", "echo", 0.35, "reverb", 0.3},
+    };
+
+    void vcSend() {
+        android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
+        StringBuilder j = new StringBuilder("\"on\":" + pr.getBoolean("vc_on", false) + ",\"mono\":" + pr.getBoolean("vc_mono", false)
+                + ",\"monoHz\":" + pr.getFloat("vc_monoHz", 120f) + ",\"gain\":" + pr.getFloat("vc_gain", 1f) + ",\"gate\":" + pr.getFloat("vc_gate", 0f)
+                + ",\"muteMic\":" + pr.getBoolean("vc_muteMic", false));
+        for (Object[] sl : VC_SLIDERS) j.append(",\"").append(sl[0]).append("\":").append(pr.getFloat("vc_" + sl[0], ((Double) sl[5]).floatValue()));
+        boolean needed = pr.getBoolean("vc_on", false) || pr.getBoolean("vc_muteMic", false) || pr.getFloat("vc_gain", 1f) != 1f || pr.getFloat("vc_gate", 0f) > 0;
+        io.execute(() -> {
+            if (!sysMicOn && (!needed || !micStart())) return;
+            try { sysMic.voice(j.toString()); } catch (Exception e) { log("mic: " + e.getMessage()); }
+            ui.post(this::refreshMicLog);
+        });
+    }
+
+    View voiceTab() {
+        LinearLayout d = micPage("Voice changer", "Changes your voice for every app that records the mic. Pitch and voice size move separately, "
+                + "that's what makes it sound like a different person instead of a sped up tape: deeper voices want both down, higher ones both up. "
+                + "Adds ~40 ms of delay while on. Turn on Feedback to hear yourself.");
+        if (!rootOk) return d;
+        android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
+        d.addView(row("Voice changer", checkbox(pr.getBoolean("vc_on", false), "on for every app", v -> { pr.edit().putBoolean("vc_on", v).apply(); vcSend(); })));
+        d.addView(section("Presets"));
+        LinearLayout line = null;
+        for (int i = 0; i < VC_PRESETS.length; i++) {
+            if (i % 4 == 0) { line = hbox(); d.addView(line); }
+            Object[] p = VC_PRESETS[i];
+            line.addView(button((String) p[0], false, v -> {
+                android.content.SharedPreferences.Editor e = pr.edit();
+                for (Object[] sl : VC_SLIDERS) e.putFloat("vc_" + sl[0], ((Double) sl[5]).floatValue());
+                e.putBoolean("vc_mono", false).putFloat("vc_monoHz", 120f);
+                for (int k = 1; k + 1 < p.length; k += 2) {
+                    if (p[k + 1] instanceof Boolean) e.putBoolean("vc_" + p[k], (Boolean) p[k + 1]);
+                    else e.putFloat("vc_" + p[k], ((Double) p[k + 1]).floatValue());
+                }
+                e.putBoolean("vc_on", true).putString("vc_preset", (String) p[0]).apply();
+                vcSend();
+                rebuild();
+            }, false), lpm(0, -2, 1, 3));
+        }
+        String cur = pr.getString("vc_preset", "");
+        d.addView(section("Tweak" + (cur.isEmpty() ? "" : " (started from " + cur + ")")));
+        for (Object[] sl : VC_SLIDERS) {
+            String key = "vc_" + sl[0];
+            d.addView(row((String) sl[1], slider(pr.getFloat(key, ((Double) sl[5]).floatValue()), (Double) sl[2], (Double) sl[3], (Integer) sl[4],
+                    v -> pr.edit().putFloat(key, v.floatValue()).apply(), this::vcSend)));
+        }
+        d.addView(row("Monotone", checkbox(pr.getBoolean("vc_mono", false), "one fixed pitch, robot style", v -> { pr.edit().putBoolean("vc_mono", v).apply(); vcSend(); })));
+        d.addView(row("Monotone pitch (Hz)", slider(pr.getFloat("vc_monoHz", 120f), 60, 300, 0, v -> pr.edit().putFloat("vc_monoHz", v.floatValue()).apply(), this::vcSend)));
+        d.addView(withIcon(button("Reset", false, v -> {
+            android.content.SharedPreferences.Editor e = pr.edit();
+            for (Object[] sl : VC_SLIDERS) e.remove("vc_" + sl[0]);
+            e.remove("vc_mono").remove("vc_monoHz").remove("vc_preset").apply();
+            vcSend();
+            rebuild();
+        }, false), "refresh"));
+        d.addView(section("Mic"));
+        d.addView(row("Mic volume", slider(pr.getFloat("vc_gain", 1f), 0, 4, 2, v -> pr.edit().putFloat("vc_gain", v.floatValue()).apply(), this::vcSend)));
+        d.addView(row("Noise gate", slider(pr.getFloat("vc_gate", 0f), 0, 0.1, 3, v -> pr.edit().putFloat("vc_gate", v.floatValue()).apply(), this::vcSend)));
+        d.addView(row("Mute my voice", checkbox(pr.getBoolean("vc_muteMic", false), "only soundboard sounds go out", v -> { pr.edit().putBoolean("vc_muteMic", v).apply(); vcSend(); })));
+        return d;
+    }
+
+    // feedback needs a mic stream: the hook only sees the mic while some app records it, so while feedback is on
+    // vrfrida records too (and throws it away)
+    android.media.AudioRecord monRec;
+
+    synchronized void monRecord(boolean on) {
+        if (!on) { if (monRec != null) { try { monRec.stop(); } catch (Exception ignored) { } monRec.release(); monRec = null; } return; }
+        if (monRec != null) return;
+        try {
+            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                Root.sh("pm grant " + getPackageName() + " android.permission.RECORD_AUDIO");
+            int min = android.media.AudioRecord.getMinBufferSize(48000, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT);
+            android.media.AudioRecord r = new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.MIC, 48000,
+                    android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 9600) * 2);
+            r.startRecording();
+            monRec = r;
+            Thread t = new Thread(() -> {
+                byte[] buf = new byte[3840];
+                while (monRec == r && r.read(buf, 0, buf.length) >= 0) { }
+            }, "feedback-mic");
+            t.setDaemon(true);
+            t.start();
+        } catch (Exception e) { log("feedback: couldn't open the mic: " + e); }
+    }
+
+    void monSend() {
+        android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
+        boolean on = pr.getBoolean("mon_on", false);
+        io.execute(() -> {
+            monRecord(on);
+            if (!sysMicOn && (!on || !micStart())) return;
+            try { sysMic.monitor(on, pr.getFloat("mon_vol", 0.7f), pr.getBoolean("mon_sounds", false)); } catch (Exception e) { log("mic: " + e.getMessage()); }
+            ui.post(this::refreshMicLog);
+        });
+    }
+
+    View feedbackTab() {
+        LinearLayout d = micPage("Feedback", "Hear your own mic (after the voice changer) on the headset, so you know what everyone else hears. "
+                + "The Quest's speakers sit right by the mic: keep the volume low or it howls, it's best with headphones. "
+                + "It only plays while some app records the mic (a party, a game's voice chat).");
+        if (!rootOk) return d;
+        android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
+        d.addView(row("Hear my mic", checkbox(pr.getBoolean("mon_on", false), "play my mic on the headset", v -> { pr.edit().putBoolean("mon_on", v).apply(); monSend(); })));
+        d.addView(row("Volume", slider(pr.getFloat("mon_vol", 0.7f), 0, 2, 2, v -> pr.edit().putFloat("mon_vol", v.floatValue()).apply(), this::monSend)));
+        d.addView(row("Include sounds", checkbox(pr.getBoolean("mon_sounds", false), "also hear soundboard sounds through it (turn off \"Hear it myself\" on Sounds then, or you hear them twice)",
+                v -> { pr.edit().putBoolean("mon_sounds", v).apply(); monSend(); })));
+        return d;
+    }
+
+    // ---- per-app volume ----
+    volatile List<SysMic.Track> audioTracks;
+
+    java.util.Map<String, Float> appVols() {
+        java.util.Map<String, Float> m = new java.util.HashMap<>();
+        for (String e : dev.vrfrida.Settings.prefs(this).getString("appVols", "").split(";")) {
+            int i = e.lastIndexOf('=');
+            if (i > 0) try { m.put(e.substring(0, i), Float.parseFloat(e.substring(i + 1))); } catch (NumberFormatException ignored) { }
+        }
+        return m;
+    }
+
+    void setAppVol(String pkg, float v) {
+        java.util.Map<String, Float> m = appVols();
+        if (v == 1f) m.remove(pkg); else m.put(pkg, v);
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, Float> e : m.entrySet()) sb.append(e.getKey()).append('=').append(e.getValue()).append(';');
+        dev.vrfrida.Settings.prefs(this).edit().putString("appVols", sb.toString()).apply();
+        io.execute(() -> {
+            if (!sysMicOn && (m.isEmpty() || !micStart())) return;
+            sysMic.setAppVols(m);
+        });
+    }
+
+    void loadTracks() { io.execute(() -> { audioTracks = SysMic.tracks(); ui.post(this::rebuild); }); }
+
+    View audioTab() {
+        LinearLayout d = micPage("Audio", "Volume per app (every app that's playing sound right now) and the headset's own volumes.");
+        android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+        d.addView(section("Headset volumes"));
+        String[] names = {"Media", "Notifications", "System sounds", "Alarms", "Calls"};
+        int[] streams = {android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.STREAM_NOTIFICATION, android.media.AudioManager.STREAM_SYSTEM,
+                android.media.AudioManager.STREAM_ALARM, android.media.AudioManager.STREAM_VOICE_CALL};
+        for (int i = 0; i < names.length; i++) {
+            int stream = streams[i];
+            d.addView(row(names[i], slider(am.getStreamVolume(stream), 0, am.getStreamMaxVolume(stream), 0, v -> {
+                try { am.setStreamVolume(stream, v.intValue(), 0); } catch (SecurityException e) { log("volume: " + e.getMessage()); }
+            })));
+        }
+        if (!rootOk) return d;
+        d.addView(section("Apps"));
+        d.addView(withIcon(button("Refresh", false, v -> loadTracks(), false), "refresh"));
+        List<SysMic.Track> tr = audioTracks;
+        if (tr == null) { loadTracks(); d.addView(text("reading what's playing\u2026", 13, col("TextDisabled"))); return d; }
+        java.util.Map<String, Float> vols = appVols();
+        java.util.Map<String, Boolean> pk = new java.util.TreeMap<>();
+        for (SysMic.Track k : tr) pk.put(k.pkg, pk.getOrDefault(k.pkg, false) || k.active);
+        for (String p : vols.keySet()) pk.putIfAbsent(p, false);   // set ones stay listed while they're quiet
+        if (pk.isEmpty()) d.addView(text("No app has a sound track open right now.", 13, col("TextDisabled")));
+        android.content.pm.PackageManager pm = getPackageManager();
+        for (java.util.Map.Entry<String, Boolean> e : pk.entrySet()) {
+            String p = e.getKey(), label = p;
+            try { label = pm.getApplicationLabel(pm.getApplicationInfo(p, 0)).toString(); } catch (Exception ignored) { }
+            float v = vols.getOrDefault(p, 1f);
+            final String pkg = p;
+            final float[] cur = {v};
+            LinearLayout c = hbox();
+            c.setGravity(Gravity.CENTER_VERTICAL);
+            c.addView(slider(v, 0, 2, 2, x -> cur[0] = x.floatValue(), () -> setAppVol(pkg, cur[0])), lp(0, -2, 1));
+            c.addView(button(v == 0f ? "Unmute" : "Mute", false, x -> { setAppVol(pkg, v == 0f ? 1f : 0f); rebuild(); }, false));
+            d.addView(row(label + (e.getValue() ? "  \u25cf" : ""), c));
+        }
+        TextView n = text("\u25cf = playing now. 1.00 is normal, 2.00 is double. Apps that play through MMAP / AAudio low-latency paths skip the mixer and can't be changed.", 12, col("TextDisabled"));
+        n.setPadding(0, dp(6), 0, 0);
+        d.addView(n);
         return d;
     }
 
@@ -3001,6 +3313,14 @@ public class MainActivity extends Activity {
             if (err != null) { log("mic: " + err); return false; }
             sysMicOn = true;
             log("mic: audioserver hook loaded");
+            // a fresh hook knows nothing: send formats + every setting that's on
+            android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
+            sysMic.sendFmt();
+            sysMic.watchFormats();
+            sysMic.settings(pr.getFloat("micVol", 1f), pr.getBoolean("micMute", false), pr.getBoolean("micLoop", false));
+            ui.post(() -> { vcSend(); monSend(); });
+            java.util.Map<String, Float> av = appVols();
+            if (!av.isEmpty()) sysMic.setAppVols(av);
             ui.post(this::refreshMicLog);
             return true;
         } catch (Exception e) { log("mic: couldn't start: " + e); return false; }
@@ -3012,16 +3332,19 @@ public class MainActivity extends Activity {
         io.execute(() -> { try { sysMic.settings(pr.getFloat("micVol", 1f), pr.getBoolean("micMute", false), pr.getBoolean("micLoop", false)); } catch (Exception e) { log("mic: " + e.getMessage()); } });
     }
 
-    void micPlay(File f) {
+    /** returns the sound's length in s (0 = didn't play) */
+    double micPlay(File f) {
         android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
-        if (!sysMicOn && !micStart()) return;
+        if (!sysMicOn && !micStart()) return 0;
         ui.post(this::rebuild);
+        double sec = 0;
         try {
-            sysMic.play(f, pr.getFloat("micVol", 1f), pr.getBoolean("micMute", false), pr.getBoolean("micLoop", false));
+            sec = sysMic.play(f, pr.getFloat("micVol", 1f), pr.getBoolean("micMute", false), pr.getBoolean("micLoop", false));
             if (pr.getBoolean("micHear", true)) ui.post(() -> playPreview(f));
             Thread.sleep(300);
         } catch (Exception e) { log("mic: " + e.getMessage()); }
         ui.post(this::refreshMicLog);
+        return sec;
     }
 
     View logcatTab() {
@@ -3123,6 +3446,34 @@ public class MainActivity extends Activity {
     volatile String lastLine = "";
     boolean animateNext, navAnim;
     int motionDir = 1;
+
+    // AV2: one selection pill that slides between nav items. goTab records the old pill's screen spot; the new rail/bar
+    // springs the new selected pill in from there (the pill itself moves, so it scrolls correctly and carries no state).
+    View curNavPill;
+    final int[] navPillFromLoc = new int[2];
+    boolean pendingPillSlide;
+
+    /** the selected nav pill: remember it, and if goTab asked for a slide, spring it in from the old selection's spot */
+    void navPill(View pill) {
+        curNavPill = pill;
+        if (!st.motion() || !pendingPillSlide) return;
+        pendingPillSlide = false;
+        final int fromX = navPillFromLoc[0], fromY = navPillFromLoc[1];
+        pill.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            public boolean onPreDraw() {
+                pill.getViewTreeObserver().removeOnPreDrawListener(this);
+                int[] now = new int[2];
+                pill.getLocationOnScreen(now);
+                float dx = fromX - now[0], dy = fromY - now[1];
+                if (Math.hypot(dx, dy) > 1 && Math.hypot(dx, dy) < 2600) {
+                    pill.setTranslationX(dx);
+                    pill.setTranslationY(dy);
+                    pill.animate().translationX(0).translationY(0).setDuration(mt(520)).setInterpolator(spring()).start();
+                }
+                return true;
+            }
+        });
+    }
     final ExecutorService toolsExec = Executors.newSingleThreadExecutor();   // Tools tab shell commands
 
     int m3(String role, float alpha) { return (m3(role) & 0x00FFFFFF) | (Math.round(Math.max(0, Math.min(1, alpha)) * 255) << 24); }
@@ -3560,7 +3911,7 @@ public class MainActivity extends Activity {
                 props = m; adbInfo = ai; selinux = m.getOrDefault("selinux", "?");
                 storageInfo = du.out.replace("\t", "  "); batteryInfo = bi; backupInfo = fbk;
                 updatesBlocked = !m.getOrDefault("updater", "0").equals("0");
-                if (tab == TAB_TOOLS) rebuild();
+                refreshTab(TAB_TOOLS);
             });
         });
     }
@@ -3582,7 +3933,7 @@ public class MainActivity extends Activity {
                 toolOut = "$ " + what + "\n" + fo;
                 sfx.play(r.ok() ? "success" : "error");
                 log(what + (r.ok() ? ": done" : ": failed (exit " + r.code + ")"));
-                if (reload) loadTools(); else if (tab == TAB_TOOLS) rebuild();
+                if (reload) loadTools(); else refreshTab(TAB_TOOLS);
             });
         });
     }
@@ -3843,7 +4194,9 @@ public class MainActivity extends Activity {
         list.setBackground(rr(m3("surfaceContainer"), 16));
         list.setElevation(dp(6));
         list.setPadding(dp(4), dp(8), dp(4), dp(8));
-        android.widget.PopupWindow pw = new android.widget.PopupWindow(new CursorFrame(list), dp(260), -2, true);
+        // explicit height: the CursorFrame's match_parent cursor overlay makes WRAP_CONTENT measure to ~screen height
+        int popH = dp(items.length * 52 + 16);   // row minHeight 52 + list padding 8+8
+        android.widget.PopupWindow pw = new android.widget.PopupWindow(new CursorFrame(list), dp(260), popH, true);
         for (int i = 0; i < items.length; i++) {
             final int k = i;
             TextView t = type(items[i], "labelLarge", m3("onSurface"));
@@ -3955,7 +4308,7 @@ public class MainActivity extends Activity {
             String pkg = sel.ai.packageName;
             d.addView(section("Selected game: " + sel.label));
             LinearLayout gr = hbox();
-            gr.addView(dangerButton("Force stop", v -> tool("force stop " + pkg, "am force-stop " + Root.q(pkg))), lpm(0, -2, 1, 3));
+            gr.addView(dangerButton("Force stop", v -> tool("force stop " + pkg, core.killScript(pkg))), lpm(0, -2, 1, 3));
             gr.addView(button("Clear cache", false, v -> tool("clear cache " + pkg, "rm -rf /data/data/" + pkg + "/cache/* /data/data/" + pkg + "/code_cache/* /sdcard/Android/data/" + pkg + "/cache/* 2>&1; echo cleared"), false), lpm(0, -2, 1, 3));
             gr.addView(button("Process info", false, v -> tool("process info " + pkg,
                     "p=$(pidof " + Root.q(pkg) + ")\nif [ -z \"$p\" ]; then echo 'not running'; exit 0; fi\necho \"pid $p\"\n"

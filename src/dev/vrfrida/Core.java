@@ -417,6 +417,14 @@ final class Core {
         return r.ok() && p.length > 0 ? p[0] : "";
     }
 
+    /** shell: am force-stop (3s timeout, it hangs on a frozen game), then kill -9 survivors until the game is gone. logs each step */
+    String killScript(String pkg) {
+        String q = Root.q(pkg);
+        return "timeout 3 am force-stop " + q + " 2>&1\n" +
+               "for i in 1 2 3 4 5 6 7 8; do p=$(pidof " + q + "); [ -z \"$p\" ] && { echo stopped; break; }; echo \"force-stop left pid $p, kill -9\"; kill -9 $p 2>/dev/null; sleep 0.25; done\n" +
+               "p=$(pidof " + q + "); [ -n \"$p\" ] && echo \"still alive after kill -9: $p\" || true";
+    }
+
     /** pid of the frida-inject runner for this game, "" if none */
     String injectorPid(String pkg) {
         Root.Result r = Root.sh(Root.aliveTest(Paths.pidFile(pkg)) + " && echo $p");

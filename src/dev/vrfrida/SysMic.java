@@ -4,6 +4,8 @@ import android.content.Context;
 import android.util.Base64;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -54,9 +56,16 @@ final class SysMic {
 
     /** start the runner (injects into audioserver); returns an error or null */
     String start() throws Exception {
-        if (running()) return null;
+        String js = Files.readAsset(ctx, "sysmic.js");
+        if (running()) {
+            // a runner from before an app update keeps the old hook loaded: swap it for this version's
+            String cur = "";
+            try { cur = new String(java.nio.file.Files.readAllBytes(script().toPath()), StandardCharsets.UTF_8); } catch (Exception ignored) { }
+            if (cur.equals(js)) return null;
+            stop();
+        }
         Paths.RUN.mkdirs(); Paths.LOGS.mkdirs();
-        Files.write(script(), Files.readAsset(ctx, "sysmic.js").getBytes(StandardCharsets.UTF_8));
+        Files.write(script(), js.getBytes(StandardCharsets.UTF_8));
         String inj = Root.q(core.injector());
         String sh =
                 "LOG=" + Root.q(log().getPath()) + "\n" +
@@ -88,11 +97,12 @@ final class SysMic {
 
     /** unload: removing the fifo ends the loop, killing frida-inject takes the hook out of audioserver */
     void stop() {
+        watching = false;
         Root.sh(aliveSh() + " && { pkill -P $p; kill $p; } 2>/dev/null\n" +
                 "rm -f " + FIFO + " " + Root.q(pidFile().getPath()) + " " + Root.q(cmdFile().getPath()));
     }
 
-    void send(String lines) throws Exception {
+    synchronized void send(String lines) throws Exception {   // one at a time: every send goes through the same cmd file
         if (!running()) { String e = start(); if (e != null) throw new Exception(e); }
         byte[] b = lines.getBytes(StandardCharsets.UTF_8);
         Files.write(cmdFile(), b);
@@ -107,16 +117,132 @@ final class SysMic {
         }
     }
 
+    /** both format tables (mic + speaker): the voice changer and feedback need them even before any Play */
+    void sendFmt() throws Exception {
+        send("{\"cmd\":\"fmt\",\"sizes\":" + formats() + ",\"outs\":" + outFormats() + "}\n");
+    }
+
+    /**
+     * the mic's format is only in dumpsys while something records, so it can't be read up front: while the hook is
+     * loaded, re-read it every 2 s and send it whenever it changes (a party / game / feedback starting to record)
+     */
+    volatile boolean watching;
+    void watchFormats() {
+        if (watching) return;
+        watching = true;
+        Thread t = new Thread(() -> {
+            String last = "";
+            try {
+                while (watching) {
+                    String in = formats(), out = outFormats();
+                    String j = "{\"cmd\":\"fmt\",\"sizes\":" + in + ",\"outs\":" + out + "}\n";
+                    if (!in.equals("{}") && !j.equals(last)) { send(j); last = j; }
+                    Thread.sleep(2000);
+                }
+            } catch (Exception e) { android.util.Log.w("vrfrida", "sysmic formats: " + e); }
+            watching = false;
+        }, "sysmic-fmt");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    void voice(String json) throws Exception { send("{\"cmd\":\"vc\"," + json + "}\n"); }
+
+    void monitor(boolean on, float vol, boolean sounds) throws Exception {
+        send("{\"cmd\":\"mon\",\"on\":" + on + ",\"vol\":" + vol + ",\"sounds\":" + sounds + "}\n");
+    }
+
+    // ---- per-app volume: package -> the names AudioMixer knows its tracks by ----
+    static final class Track { String pkg; int tid, name; boolean active, fast; }
+
+    /**
+     * every playback track from dumpsys media.audio_flinger. A normal track is named by its Id in its thread's mixer;
+     * a fast track ("F<n>") by its slot n in that output's FastMixer, so it's keyed by the FastMixer thread's tid too.
+     * Client is a pid: ps turns it into the package.
+     */
+    static List<Track> tracks() {
+        Root.Result r = Root.sh("dumpsys media.audio_flinger; echo ===PS===; ps -A -o PID,NAME");
+        int cut = r.out.indexOf("===PS===");
+        if (cut < 0) return new ArrayList<>();
+        java.util.Map<Integer, String> pids = new java.util.HashMap<>();
+        for (String l : r.out.substring(cut).split("\n")) {
+            String[] t = l.trim().split("\\s+");
+            if (t.length >= 2 && t[0].matches("\\d+")) pids.put(Integer.parseInt(t[0]), t[1].replaceAll(":.*$", ""));
+        }
+        List<Track> out = new ArrayList<>();
+        String[] parts = r.out.substring(0, cut).split("\nOutput thread ");
+        java.util.regex.Pattern row = java.util.regex.Pattern.compile("^\\s+(F(\\d+)|S)?\\s*(\\d+)\\s+(yes|no)\\s+(\\d+)\\s+\\d+\\s");
+        for (int i = 1; i < parts.length; i++) {
+            String t = parts[i];
+            int end = t.indexOf("\nInput thread ");
+            if (end > 0) t = t.substring(0, end);
+            long fastTid = num(t, "FastMixer thread 0x[0-9a-fA-F]+ tid=(\\d+)");
+            int h = t.indexOf("Type     Id Active Client");
+            if (h < 0) continue;
+            String[] lines = t.substring(h).split("\n");
+            for (int j = 1; j < lines.length; j++) {
+                java.util.regex.Matcher m = row.matcher(lines[j]);
+                if (!m.find()) break;
+                Track k = new Track();
+                k.fast = m.group(2) != null;
+                k.name = Integer.parseInt(k.fast ? m.group(2) : m.group(3));
+                if (k.fast && (fastTid <= 0 || k.name == 0)) continue;   // slot 0 is the normal mixer's own output
+                k.tid = k.fast ? (int) fastTid : 0;
+                k.active = m.group(4).equals("yes");
+                k.pkg = pids.getOrDefault(Integer.parseInt(m.group(5)), "pid " + m.group(5));
+                out.add(k);
+            }
+        }
+        return out;
+    }
+
+    volatile java.util.Map<String, Float> appVols = new java.util.HashMap<>();
+    volatile Thread volLoop;
+    String lastVols = "";
+
+    /** keeps the hook's track table in step with the apps (tracks come and go) while any app volume isn't 100% */
+    void setAppVols(java.util.Map<String, Float> m) {
+        appVols = new java.util.HashMap<>(m);
+        synchronized (this) {
+            if (volLoop != null) { volLoop.interrupt(); return; }
+            volLoop = new Thread(() -> {
+                try {
+                    while (true) {
+                        java.util.Map<String, Float> v = appVols;
+                        boolean any = false;
+                        for (float x : v.values()) if (x != 1f) any = true;
+                        StringBuilder sb = new StringBuilder("[");
+                        if (any) for (Track k : tracks()) {
+                            Float x = v.get(k.pkg);
+                            if (x == null || x == 1f) continue;
+                            sb.append(sb.length() > 1 ? "," : "").append('[').append(k.tid).append(',').append(k.name).append(',').append(x).append(']');
+                        }
+                        String json = sb.append(']').toString();
+                        if (!json.equals(lastVols) && (any || running())) {
+                            send("{\"cmd\":\"appvol\",\"list\":" + json + "}\n");
+                            lastVols = json;
+                        }
+                        if (!any) break;
+                        try { Thread.sleep(3000); } catch (InterruptedException e) { /* settings changed: go again now */ }
+                    }
+                } catch (Exception e) { android.util.Log.w("vrfrida", "app volume: " + e); }
+                synchronized (SysMic.this) { volLoop = null; }
+            }, "sysmic-appvol");
+            volLoop.setDaemon(true);
+            volLoop.start();
+        }
+    }
+
     void settings(float vol, boolean mute, boolean loop) throws Exception {
         send("{\"cmd\":\"set\",\"vol\":" + vol + ",\"mute\":" + mute + ",\"loop\":" + loop + "}\n");
     }
 
-    /** convert (24 kHz mono 16-bit, honours the clip length) and send the sound, then play it */
-    void play(File src, float vol, boolean mute, boolean loop) throws Exception {
+    /** convert (24 kHz mono 16-bit, honours the clip length) and send the sound, then play it. Returns its length in s */
+    double play(File src, float vol, boolean mute, boolean loop) throws Exception {
         File wav = prepared(src);
         byte[] pcm = pcmOf(wav);
         StringBuilder sb = new StringBuilder(pcm.length * 4 / 3 + 256);
-        sb.append("{\"cmd\":\"fmt\",\"sizes\":").append(formats()).append("}\n");
+        sb.append("{\"cmd\":\"fmt\",\"sizes\":").append(formats()).append(",\"outs\":").append(outFormats()).append("}\n");
         sb.append("{\"cmd\":\"load\",\"rate\":").append(Sounds.RATE).append(",\"samples\":").append(pcm.length / 2).append("}\n");
         for (int o = 0; o < pcm.length; o += CHUNK) {
             int n = Math.min(CHUNK, pcm.length - o);
@@ -125,21 +251,29 @@ final class SysMic {
         sb.append("{\"cmd\":\"set\",\"vol\":").append(vol).append(",\"mute\":").append(mute).append(",\"loop\":").append(loop).append("}\n");
         sb.append("{\"cmd\":\"play\"}\n");
         send(sb.toString());
+        return pcm.length / 2.0 / Sounds.RATE;
     }
 
     /**
      * capture formats of audioflinger's input threads, as {"<HAL buffer bytes>":[frameSize, format, rate], "*": ...}.
      * "*" (any size) only when every input thread uses the same frame size / format / rate.
      */
-    static String formats() {
+    static String formats() { return formats("Input"); }
+
+    /** the same for the output (speaker) threads, for feedback */
+    static String outFormats() { return formats("Output"); }
+
+    static String formats(String which) {
         Root.Result r = Root.sh("dumpsys media.audio_flinger");
         java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
         java.util.Set<String> kinds = new java.util.HashSet<>();
-        String[] parts = r.out.split("\nInput thread ");
+        String[] parts = r.out.split("\n" + which + " thread ");
         for (int i = 1; i < parts.length; i++) {
             String t = parts[i];
-            int end = t.indexOf("\nOutput thread ");
+            int end = t.indexOf(which.equals("Input") ? "\nOutput thread " : "\nInput thread ");
             if (end > 0) t = t.substring(0, end);
+            int hist = t.indexOf("\nHistorical Thread Log");
+            if (hist > 0) t = t.substring(0, hist);
             long fc = num(t, "HAL frame count: (\\d+)"), bs = num(t, "HAL buffer size: (\\d+)"), rate = num(t, "Sample rate: (\\d+)");
             java.util.regex.Matcher fm = java.util.regex.Pattern.compile("HAL format: 0x([0-9a-fA-F]+)").matcher(t);
             if (fc <= 0 || bs <= 0 || bs % fc != 0 || !fm.find()) continue;
