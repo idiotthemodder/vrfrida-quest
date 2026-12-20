@@ -42,6 +42,10 @@ final class CursorView extends View {
         invalidate();
     }
 
+    // magnet: the drawn cursor leans a little toward the centre of the hovered button (mx < 0 = nothing to lean to)
+    float mx = -1, my = -1, mag = 0;
+    void magnet(float cx, float cy) { mx = cx; my = cy; }
+
     void move(float nx, float ny, boolean overClickable) {
         if (sx < 0) { sx = nx; sy = ny; }
         x = nx; y = ny;
@@ -73,8 +77,10 @@ final class CursorView extends View {
         if (now - lastMove > 4000) visTarget = 0;
         sx += (x - sx) * 0.55f; sy += (y - sy) * 0.55f;
         hot += (hotTarget - hot) * 0.25f;
+        mag += ((mx >= 0 ? 1 : 0) - mag) * 0.25f;
         vis += (visTarget - vis) * 0.2f;
-        boolean moving = Math.abs(x - sx) > 0.5f || Math.abs(y - sy) > 0.5f || Math.abs(hotTarget - hot) > 0.01f || Math.abs(visTarget - vis) > 0.01f;
+        boolean moving = Math.abs(x - sx) > 0.5f || Math.abs(y - sy) > 0.5f || Math.abs(hotTarget - hot) > 0.01f || Math.abs(visTarget - vis) > 0.01f
+                || Math.abs((mx >= 0 ? 1 : 0) - mag) > 0.01f;
         int col = color(now);
         float r = sizeDp * d / 2 * (1 + 0.35f * hot) * (down > 0 ? 0.85f : 1);
 
@@ -105,6 +111,7 @@ final class CursorView extends View {
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
             float cx = sx, cy = sy;
+            if (mx >= 0 && mag > 0.01f) { cx += (mx - sx) * 0.2f * mag; cy += (my - sy) * 0.2f * mag; }
             switch (shape) {
                 case "dot":
                     p.setStyle(Paint.Style.FILL);

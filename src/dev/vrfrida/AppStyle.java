@@ -99,6 +99,8 @@ final class AppStyle {
     float bgStrength() { return (float) clamp(o.optDouble("bgStrength", 0.55), 0, 1); }
     float bgSpeed() { return (float) clamp(o.optDouble("bgSpeed", 1), 0.1, 3); }
     boolean bgAnimate() { return o.optBoolean("animate", true); }
+    static final String[] BG_RATES = {"full", "half", "still"}, BG_RATE_LABELS = {"Full", "Half", "Still"};
+    String bgRate() { String v = o.optString("bgRate", "full"); return java.util.Arrays.asList(BG_RATES).contains(v) ? v : "full"; }
     boolean motion() { return o.optBoolean("motion", true); }
     float motionSpeed() { return (float) clamp(o.optDouble("motionSpeed", 1), 0.3, 3); }
     boolean sfx() { return o.optBoolean("sfx", true); }

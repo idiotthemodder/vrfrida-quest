@@ -289,6 +289,44 @@ final class Widgets {
 
     // ================================================================ M3 Expressive loading indicator
     /** a shape that keeps turning and morphing through the expressive shapes (cookie, clover, flower, burst...), in a container circle */
+    /** skeleton placeholder: `rows` fake list rows (icon + two text bars) with a highlight sweeping across; stops when hidden */
+    static final class Shimmer extends View {
+        final int rows, base, shine;
+        final boolean icons;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG), s = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF r = new RectF();
+        final Matrix m = new Matrix();
+        final long t0 = T0;
+        android.graphics.LinearGradient grad;
+
+        Shimmer(Context c, int rows, boolean icons, int base, int shine) { super(c); this.rows = rows; this.icons = icons; this.base = base; this.shine = shine; }
+
+        @Override protected void onMeasure(int wm, int hm) {
+            float d = getResources().getDisplayMetrics().density;
+            setMeasuredDimension(MeasureSpec.getSize(wm), Math.round(rows * 64 * d));
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float d = getResources().getDisplayMetrics().density, w = getWidth(), rh = 64 * d;
+            if (grad == null) grad = new android.graphics.LinearGradient(0, 0, 160 * d, 0, new int[]{base, shine, base}, null, Shader.TileMode.CLAMP);
+            float t = ((System.currentTimeMillis() - t0) % 1400) / 1400f;
+            m.setTranslate(-160 * d + t * (w + 160 * d), 0);
+            grad.setLocalMatrix(m);
+            p.setColor(base);
+            s.setShader(grad);
+            for (int i = 0; i < rows; i++) {
+                float y = i * rh + 10 * d, x = 12 * d;
+                if (icons) { r.set(x, y, x + 44 * d, y + 44 * d); bar(c, r, 12 * d); x += 56 * d; }
+                float tw = (w - x - 16 * d) * (0.75f - 0.12f * (i % 3));
+                r.set(x, y + 6 * d, x + tw, y + 20 * d); bar(c, r, 7 * d);
+                r.set(x, y + 28 * d, x + tw * 0.55f, y + 38 * d); bar(c, r, 5 * d);
+            }
+            if (isShown()) postInvalidateOnAnimation();
+        }
+
+        void bar(Canvas c, RectF r, float rad) { c.drawRoundRect(r, rad, rad, p); c.drawRoundRect(r, rad, rad, s); }
+    }
+
     static final class Loading extends View {
         static final int[] N = {9, 4, 6, 12, 5, 8};
         static final float[] A = {0.08f, 0.2f, 0.13f, 0.05f, 0.1f, 0.06f};

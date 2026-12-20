@@ -55,6 +55,12 @@ final class AppBgView extends View {
 
     static int alpha(int c, float a) { return (c & 0x00FFFFFF) | (Math.round(Math.max(0, Math.min(1, a)) * 255) << 24); }
 
+    // Background frame rate (Customize > Background > Frame rate): ms between frames, 0 = still.
+    // holdUntil: the app parks the background while a list scrolls / flings so the scroll gets the whole frame.
+    static int frameMs = 33;
+    static long holdUntil;
+    static void hold(long ms) { holdUntil = Math.max(holdUntil, System.currentTimeMillis() + ms); }
+
     @Override protected void onDraw(Canvas c) {
         float w = getWidth(), h = getHeight();
         float t = animate ? (System.currentTimeMillis() - t0) / 1000f * speed : 12f;
@@ -81,8 +87,9 @@ final class AppBgView extends View {
             getLocationInWindow(Glass.bgLoc);
             Glass.frame();
         }
-        boolean moving = animate && !kind.equals("off") && !kind.equals("menu");
-        if ((moving || leaning) && isShown()) postInvalidateDelayed(33);
+        boolean moving = animate && frameMs > 0 && !kind.equals("off") && !kind.equals("menu");
+        long wait = Math.max(frameMs > 0 ? frameMs : 33, holdUntil - System.currentTimeMillis());
+        if ((moving || leaning) && isShown()) postInvalidateDelayed(wait);
     }
 
     void scene(Canvas c, float w, float h, float t, float ox, float oy) {

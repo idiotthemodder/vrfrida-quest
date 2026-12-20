@@ -101,8 +101,15 @@ public class MainActivity extends Activity {
     Map<String, float[]> C;               // colors the widgets were built with
 
     final Runnable poll = new Runnable() {
-        @Override public void run() { refreshLogs(); snapIfAsked(); ui.postDelayed(this, 1000); }
+        @Override public void run() { if (focused) refreshLogs(); snapIfAsked(); ui.postDelayed(this, 1000); }
     };
+    // Quest keeps 2D panels resumed when you look away: skip the log refresh while the window doesn't have focus
+    boolean focused = true, logBusy;
+    @Override public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        focused = has;
+        if (has) refreshLogs();
+    }
     final Runnable saveGame = () -> flushSave();
 
     /** dev: `adb shell touch /sdcard/vrfrida/.snap` -> the app draws ONLY its own window into /sdcard/vrfrida/snap.png
@@ -258,13 +265,14 @@ public class MainActivity extends Activity {
             g.outdated = patched && patchVer < appVer;
             g.patchVer = patchVer;
             g.label = String.valueOf(pm.getApplicationLabel(ai));
-            g.icon = iconBitmap(pm.getApplicationIcon(ai), px);
+            g.icon = cachedIcon(pm, ai, px);
             g.fav = favs.contains(ai.packageName);
             found.add(g);
         }
         ed.apply();
         sortGames(found);
         ui.post(() -> {
+            scanDone = true;
             String keep = sel != null ? sel.ai.packageName : null;
             synchronized (games) { games.clear(); games.addAll(found); }
             Game again = null;
@@ -281,6 +289,26 @@ public class MainActivity extends Activity {
     }
 
     /** small bitmap once, instead of drawing the full-size adaptive icon drawable on every rebuild */
+    /** app icon from cacheDir/icons (keyed by package, size and apk mtime), else drawn from the PackageManager and saved */
+    Bitmap cachedIcon(PackageManager pm, ApplicationInfo ai, int px) {
+        java.io.File dir = new java.io.File(getCacheDir(), "icons");
+        long mt = new java.io.File(ai.sourceDir).lastModified();
+        java.io.File f = new java.io.File(dir, ai.packageName + "-" + px + "-" + mt + ".png");
+        if (f.isFile()) {
+            Bitmap b = android.graphics.BitmapFactory.decodeFile(f.getPath());
+            if (b != null) return b;
+        }
+        Bitmap b = iconBitmap(pm.getApplicationIcon(ai), px);
+        if (b != null) {
+            dir.mkdirs();
+            java.io.File[] old = dir.listFiles((d, n) -> n.startsWith(ai.packageName + "-"));
+            if (old != null) for (java.io.File o : old) o.delete();   // older versions of this game's icon
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { b.compress(Bitmap.CompressFormat.PNG, 100, o); }
+            catch (Exception e) { f.delete(); }
+        }
+        return b;
+    }
+
     static Bitmap iconBitmap(Drawable d, int px) {
         try {
             Bitmap b = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888);
@@ -331,13 +359,62 @@ public class MainActivity extends Activity {
     // ================================================================ selection + menu settings file
     void select(Game g) {
         flushSave();
+        int[][] from = st.motion() && sel != g ? rowRects(g) : null;   // where the row's icon + name are, for the hand-off
         sel = g;
         cfg = dev.vrfrida.Settings.load(this, g.ai.packageName);
         gameCfg = null;
         gameCfgFor = g.ai.packageName;
         gameCfgState = "loading...";
         rebuild();
+        if (from != null) heroFly(from);
         if (rootOk) loadGameCfg(g);
+    }
+
+    // ---- shared element: the picked row's icon + name fly into the detail header, the rest of the detail fades in ----
+    View heroIcon; TextView heroTitle;
+
+    int[][] rowRects(Game g) {
+        View row = rowOf.get(g.ai.packageName);
+        if (!(row instanceof ViewGroup) || !row.isAttachedToWindow()) return null;
+        ViewGroup r = (ViewGroup) row;
+        View icon = r.getChildAt(0), name = r.getChildAt(1) instanceof ViewGroup ? ((ViewGroup) r.getChildAt(1)).getChildAt(0) : null;
+        if (icon == null || name == null) return null;
+        int[] a = new int[2], b = new int[2];
+        icon.getLocationOnScreen(a); name.getLocationOnScreen(b);
+        return new int[][]{{a[0], a[1], icon.getWidth(), icon.getHeight()}, {b[0], b[1], name.getWidth(), name.getHeight(), Math.round(((TextView) name).getTextSize())}};
+    }
+
+    void heroFly(int[][] from) {
+        View icon = heroIcon;
+        TextView title = heroTitle;
+        if (icon == null || title == null || !icon.isAttachedToWindow() || !(icon.getParent() instanceof View) || !(icon.getParent().getParent() instanceof ViewGroup)) return;
+        ViewGroup detail = (ViewGroup) icon.getParent().getParent();
+        icon.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                icon.getViewTreeObserver().removeOnPreDrawListener(this);
+                android.view.animation.Interpolator in = spring();
+                long dur = mt(520);
+                int[] a = new int[2];
+                icon.getLocationOnScreen(a);
+                if (icon.getWidth() > 0) {
+                    icon.setPivotX(0); icon.setPivotY(0);
+                    float sc = from[0][2] / (float) icon.getWidth();
+                    icon.setTranslationX(from[0][0] - a[0]); icon.setTranslationY(from[0][1] - a[1]); icon.setScaleX(sc); icon.setScaleY(sc);
+                    icon.animate().translationX(0).translationY(0).scaleX(1).scaleY(1).setDuration(dur).setInterpolator(in).start();
+                }
+                title.getLocationOnScreen(a);
+                float ts = from[1][4] / Math.max(1f, title.getTextSize());
+                title.setPivotX(0); title.setPivotY(0);
+                title.setTranslationX(from[1][0] - a[0]); title.setTranslationY(from[1][1] - a[1]); title.setScaleX(ts); title.setScaleY(ts);
+                title.animate().translationX(0).translationY(0).scaleX(1).scaleY(1).setDuration(dur).setInterpolator(in).start();
+                for (int i = 1; i < detail.getChildCount(); i++) {   // everything below the header fades + rises in, one after another
+                    View c = detail.getChildAt(i);
+                    c.setAlpha(0f); c.setTranslationY(dp(12));
+                    c.animate().alpha(1f).translationY(0).setStartDelay(mt(120 + 40 * Math.min(i, 8))).setDuration(mt(320)).start();
+                }
+                return true;
+            }
+        });
     }
 
     void loadGameCfg(Game g) {
@@ -863,15 +940,50 @@ public class MainActivity extends Activity {
 
     /** the shared root launch + inject: optionally force-stop the game first, then inject the menu `delay`s after it opens */
     void injectJob(String what, boolean killFirst, int delay) {
-        job(what, g -> {
-            if (killFirst) { String out = Root.sh(core.killScript(g.ai.packageName)).out.trim(); if (!out.isEmpty()) log(out); }
+        job(what, g -> { try {
+            if (killFirst) { launchStage(g, "Stopping game..."); String out = Root.sh(core.killScript(g.ai.packageName)).out.trim(); if (!out.isEmpty()) log(out); }
+            launchStage(g, "Preparing bridge...");
             File agent = core.prepare(g.ai, cfg, false);
             if (cfg.authSpoof) { core.startSpoof(true); log("auth spoof armed (appsafety)"); }
             core.startInjector(g.ai.packageName, agent, delay, cfg.v8);
             Stats.inject(this, g.ai.packageName);
             log((killFirst ? "relaunching " : "launching ") + g.label + ", the menu loads " + delay + "s after it opens");
+            launchStage(g, "Launching...");
             core.launch(g.ai.packageName, true);
+            ui.post(() -> launchCountdown(g, ++launchToken, delay, System.currentTimeMillis()));
+        } catch (Exception e) { launchStage(g, null); throw e; } });
+    }
+
+    // ---- Launch + inject feedback: the button shows what's happening (stage text, countdown, then a check) ----------
+    TextView launchBtn;
+    String launchLabel, launchText;       // the button's normal label; the stage being shown (null = normal)
+    int launchToken;
+
+    void launchStage(Game g, String text) {
+        ui.post(() -> {
+            if (text == null) launchToken++;
+            launchText = text;
+            if (launchBtn == null || sel != g) return;
+            launchBtn.setText(text != null ? text : launchLabel);
+            if (st.motion()) { launchBtn.setAlpha(0.55f); launchBtn.animate().alpha(1f).setDuration(mt(220)).start(); }
         });
+    }
+
+    /** after launch: "Menu in Ns", then "Loading menu..." until the game reports the menu (or 30 s), then a check */
+    void launchCountdown(Game g, int token, int delay, long t0) {
+        if (token != launchToken) return;
+        long el = System.currentTimeMillis() - t0;
+        int left = (int) Math.ceil(delay - el / 1000.0);
+        if (g.injected) {
+            launchStage(g, "\u2713 Menu loaded");
+            if (launchBtn != null && sel == g && st.motion()) { launchBtn.setScaleX(0.9f); launchBtn.setScaleY(0.9f); launchBtn.animate().scaleX(1f).scaleY(1f).setDuration(mt(420)).setInterpolator(spring()).start(); }
+            sfx.play("on");
+            ui.postDelayed(() -> { if (token == launchToken) launchStage(g, null); }, 2200);
+            return;
+        }
+        if (el > (delay + 30) * 1000L) { launchStage(g, null); return; }   // no word from the game: just go back
+        launchStage(g, left > 0 ? "Menu in " + left + "s" : "Loading menu...");
+        ui.postDelayed(() -> launchCountdown(g, token, delay, t0), 500);
     }
 
     /** no root: patch every apk of the game with Frida Gadget, then uninstall (first time) + install */
@@ -994,7 +1106,8 @@ public class MainActivity extends Activity {
 
         d.addView(section("Release notes"));
         if (Updater.repo(this).isEmpty()) d.addView(text("set an update repo below to see release notes", 14, m3("onSurfaceVariant")));
-        else if (releases == null) { d.addView(text("loading releases from github.com/" + Updater.repo(this) + " …", 14, m3("onSurfaceVariant"))); loadReleases(); }
+        else if (releases == null) { d.addView(text("loading releases from github.com/" + Updater.repo(this) + " …", 14, m3("onSurfaceVariant")));
+            d.addView(new Widgets.Shimmer(this, 3, false, m3("surfaceContainerHigh"), m3("surfaceContainerHighest"))); loadReleases(); }
         else if (releases.isEmpty()) d.addView(text("no releases found (or GitHub couldn't be reached, see App log)", 14, m3("onSurfaceVariant")));
         else for (Updater.Release rel : releases) {
             LinearLayout rc = vbox();
@@ -1099,20 +1212,33 @@ public class MainActivity extends Activity {
         int len;
         synchronized (appLog) { len = appLog.length(); }
         String sig = len + "|" + (f != null ? f.lastModified() + ":" + f.length() : "") + "|" + (logView != null) + (sel != null ? sel.ai.packageName : "");
-        if (sig.equals(logSig)) return;
+        if (sig.equals(logSig) || logBusy) return;
         logSig = sig;
-        if (logView != null) {
-            String t = logText(16000);
-            boolean atEnd = tabScroll != null && tabScroll.getScrollY() + tabScroll.getHeight() >= logView.getHeight() - 60;
-            logView.setText(t);
-            if (atEnd) tabScroll.post(() -> tabScroll.fullScroll(View.FOCUS_DOWN));
-        }
-        if (miniLog != null) {
-            String[] lines = logText(4000).split("\n");
-            StringBuilder sb = new StringBuilder();
-            for (int i = Math.max(0, lines.length - 9); i < lines.length; i++) sb.append(lines[i]).append(i < lines.length - 1 ? "\n" : "");
-            miniLog.setText(sb);
-        }
+        logBusy = true;
+        final boolean full = logView != null, mini = miniLog != null;
+        // the file reads run on the worker; only setText comes back to the UI thread
+        io.execute(() -> {
+            String t = null, m = null;
+            try {
+                if (full) t = logText(16000);
+                if (mini) {
+                    String[] lines = logText(4000).split("\n");
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = Math.max(0, lines.length - 9); i < lines.length; i++) sb.append(lines[i]).append(i < lines.length - 1 ? "\n" : "");
+                    m = sb.toString();
+                }
+            } catch (Throwable e) { t = m = null; }
+            final String ft = t, fm = m;
+            ui.post(() -> {
+                logBusy = false;
+                if (ft != null && logView != null) {
+                    boolean atEnd = tabScroll != null && tabScroll.getScrollY() + tabScroll.getHeight() >= logView.getHeight() - 60;
+                    logView.setText(ft);
+                    if (atEnd) tabScroll.post(() -> tabScroll.fullScroll(View.FOCUS_DOWN));
+                }
+                if (fm != null && miniLog != null) miniLog.setText(fm);
+            });
+        });
     }
 
     void setStatus(String s) { status = s; ui.post(this::updateStatusLine); }
@@ -1501,6 +1627,7 @@ public class MainActivity extends Activity {
         content.addView(topProgress, lp(-1, dp(4), 0));
         showProgress();
         tabScroll = new ScrollView(this);
+        tabScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> AppBgView.hold(120));   // scrolling gets the frame, background waits
         tabScroll.setFillViewport(true);
         tabScroll.setVerticalScrollBarEnabled(true);
         int firstAction = actions.size();
@@ -1816,7 +1943,7 @@ public class MainActivity extends Activity {
         q.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) { search = s.toString(); fillGameList(); }   // no rebuild: keeps the keyboard up
+            @Override public void afterTextChanged(Editable s) { search = s.toString(); applySearch(); }   // no rebuild: keeps the keyboard up
         });
         left.addView(q, lpm(-1, -2, 0, 2));
         gameList = vbox();
@@ -1832,23 +1959,49 @@ public class MainActivity extends Activity {
         return split;
     }
 
+    TextView noMatch;
+    boolean scanDone;                     // the first games scan finished (until then the list shows a skeleton)
+
+    /** builds a row for every game once; the search box only shows / hides them (applySearch) */
     void fillGameList() {
         if (gameList == null) return;
         gameList.removeAllViews();
         rowOf.clear();
+        noMatch = null;
         List<Game> snapshot;
         synchronized (games) { snapshot = new ArrayList<>(games); }
-        if (snapshot.isEmpty()) { gameList.addView(text("no Unity il2cpp games found", 14, col("TextDisabled"))); return; }
-        String s = search.trim().toLowerCase(Locale.US);
-        int shown = 0;
+        if (snapshot.isEmpty()) {
+            if (!scanDone) gameList.addView(new Widgets.Shimmer(this, 5, true, m3("surfaceContainerHigh"), m3("surfaceContainerHighest")));   // first scan still running
+            else gameList.addView(text("no Unity il2cpp games found", 14, col("TextDisabled")));
+            return;
+        }
         for (Game g : snapshot) {
-            if (!s.isEmpty() && !g.label.toLowerCase(Locale.US).contains(s) && !g.ai.packageName.toLowerCase(Locale.US).contains(s)) continue;
             View row = gameRow(g);
             rowOf.put(g.ai.packageName, row);
             gameList.addView(row);
-            shown++;
         }
-        if (shown == 0) gameList.addView(text("no game matches \"" + search + "\"", 14, col("TextDisabled")));
+        applySearch();
+    }
+
+    void applySearch() {
+        if (gameList == null) return;
+        List<Game> snapshot;
+        synchronized (games) { snapshot = new ArrayList<>(games); }
+        if (snapshot.isEmpty()) return;
+        String s = search.trim().toLowerCase(Locale.US);
+        int shown = 0;
+        for (Game g : snapshot) {
+            View row = rowOf.get(g.ai.packageName);
+            if (row == null) { fillGameList(); return; }   // the game list changed since the rows were built
+            boolean on = s.isEmpty() || g.label.toLowerCase(Locale.US).contains(s) || g.ai.packageName.toLowerCase(Locale.US).contains(s);
+            row.setVisibility(on ? View.VISIBLE : View.GONE);
+            if (on) shown++;
+        }
+        if (shown == 0) {
+            if (noMatch == null) { noMatch = text("", 14, col("TextDisabled")); gameList.addView(noMatch); }
+            noMatch.setText("no game matches \"" + search + "\"");
+            noMatch.setVisibility(View.VISIBLE);
+        } else if (noMatch != null) noMatch.setVisibility(View.GONE);
     }
 
     View gameRow(Game g) {
@@ -1965,11 +2118,13 @@ public class MainActivity extends Activity {
                 m3("primaryContainer"), m3("onPrimaryContainer"), st.motion() && st.bgAnimate());
         ck.speed = st.motionSpeed();
         hero.addView(ck, new LinearLayout.LayoutParams(dp(84), dp(84)));
+        heroIcon = ck;
         LinearLayout ht = vbox();
         ht.setPadding(dp(20), 0, 0, 0);
         TextView t = text(sel.label, 32, m3("onSurface"));
         t.setLetterSpacing(-0.015f);
         ht.addView(t);
+        heroTitle = t;
         detailHeader = text(detailLine(sel), 13, m3("onSurfaceVariant"));
         ht.addView(detailHeader);
         hero.addView(ht, lp(0, -2, 1));
@@ -1977,9 +2132,13 @@ public class MainActivity extends Activity {
 
         LinearLayout r1 = hbox();
         r1.setPadding(0, dp(8), 0, 0);
-        r1.addView(splitButton(rootOk ? "Launch + inject" : "Launch", "play", v -> launchAndInject(),
+        View launch = splitButton(rootOk ? "Launch + inject" : "Launch", "play", v -> launchAndInject(),
                 rootOk ? new String[]{"Inject now (game already open)", "Launch (no menu)", "Unload menu"} : null, new String[]{"bolt", "play", "stop"},
-                new Runnable[]{this::injectNow, this::launchNoMenu, () -> job("unload", g -> core.stopInjector(g.ai.packageName, true))}), lpm(0, -2, 1.6f, 3));
+                new Runnable[]{this::injectNow, this::launchNoMenu, () -> job("unload", g -> core.stopInjector(g.ai.packageName, true))});
+        launchLabel = rootOk ? "Launch + inject" : "Launch";
+        launchBtn = (TextView) ((ViewGroup) launch).getChildAt(0);
+        if (launchText != null) launchBtn.setText(launchText);   // a launch still going on when the tab was rebuilt
+        r1.addView(launch, lpm(0, -2, 1.6f, 3));
         if (rootOk) r1.addView(withIcon(dangerButton("Unload menu", v -> job("unload", g -> core.stopInjector(g.ai.packageName, true))), "stop"), lpm(0, -2, 1, 3));
         d.addView(r1);
         LinearLayout r2 = hbox();
@@ -2190,7 +2349,7 @@ public class MainActivity extends Activity {
             TextView l = text(store.error.isEmpty() ? "Loading plugins from github.com/" + Store.repo(this) + "..." : "Couldn't load the store: " + store.error, 14, store.error.isEmpty() ? m3("onSurfaceVariant") : m3("error"));
             l.setPadding(dp(4), dp(16), 0, dp(10));
             d.addView(l);
-            if (store.error.isEmpty()) { LinearProgress lpb = new LinearProgress(); lpb.set(-1); d.addView(lpb, lp(-1, dp(4), 0)); }
+            if (store.error.isEmpty()) d.addView(new Widgets.Shimmer(this, 4, false, m3("surfaceContainerHigh"), m3("surfaceContainerHighest")));
             return d;
         }
         String[] filters = {sel != null ? "For " + sel.label : "For the selected game", "All games"};
@@ -2626,23 +2785,90 @@ public class MainActivity extends Activity {
         a.setTypeface(medium());
         over.addView(a);
         over.addView(text("theme: " + shownThemeId() + "  ·  this is how the in-game menu looks", 13, MenuLook.argb(mc.get("TextDisabled"))));
-        LinearLayout chips = hbox();
-        chips.setPadding(0, dp(10), 0, 0);
-        for (String k : new String[]{"TabActive", "Button", "FrameBg", "Check"}) {
-            View sw = new View(this);
-            sw.setBackground(rr(MenuLook.argb(MenuLook.a(mc.get(k), 1)), 8));
-            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(34), dp(20));
-            sp.setMargins(0, 0, dp(6), 0);
-            chips.addView(sw, sp);
-        }
-        over.addView(chips);
+        f.addView(new MenuMock(shownCfg(), mc), new FrameLayout.LayoutParams(-1, dp(150), Gravity.TOP));
         f.addView(over, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         f.setClipToOutline(true);
         f.setBackground(rr(m3("surfaceContainerLowest"), 16));
-        LinearLayout.LayoutParams p = lp(-1, dp(150), 0);
+        LinearLayout.LayoutParams p = lp(-1, dp(220), 0);
         p.setMargins(0, dp(10), 0, dp(4));
         f.setLayoutParams(p);
         return f;
+    }
+
+    /** a mini in-game menu (tab bar, a toggle, a slider, a button) drawn with the menu's own widget style, rounding,
+     *  text size and colors, so Menu Look changes show what you get in game */
+    final class MenuMock extends View {
+        final MenuCfg cfg;
+        final Map<String, float[]> mc;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final android.graphics.RectF r = new android.graphics.RectF();
+
+        MenuMock(MenuCfg cfg, Map<String, float[]> mc) { super(MainActivity.this); this.cfg = cfg; this.mc = mc; }
+
+        int c(String k) { float[] v = mc.get(k); return v == null ? 0xFFFF00FF : MenuLook.argb(MenuLook.a(v, 1)); }
+        int c(String k, float a) { float[] v = mc.get(k); return v == null ? 0xFFFF00FF : MenuLook.argb(v, a); }
+
+        void box(float l, float t, float rr, float b, float rad, int col) { r.set(l, t, rr, b); p.setStyle(Paint.Style.FILL); p.setColor(col); canvas.drawRoundRect(r, rad, rad, p); }
+        void label(String s, float x, float y, int col, boolean center, float size) {
+            p.setStyle(Paint.Style.FILL); p.setColor(col); p.setTextSize(size); p.setTextAlign(center ? Paint.Align.CENTER : Paint.Align.LEFT);
+            canvas.drawText(s, x, y - (p.descent() + p.ascent()) / 2, p);
+        }
+        Canvas canvas;
+
+        @Override protected void onDraw(Canvas cv) {
+            canvas = cv;
+            float d = getResources().getDisplayMetrics().density, W = getWidth(), pad = 16 * d;
+            boolean m3 = cfg.num("m3.ui") >= 1;
+            int btn = (int) cfg.num("m3.btn"), tabs = (int) cfg.num("m3.tabs");
+            float rad = (float) (cfg.num("rounding") * 2 * d * 0.45), ts = (float) (cfg.num("fontSize") * d * 0.8);
+            p.setTypeface(medium());
+            // tab bar
+            String[] names = {"Player", "World", "Fun"};
+            float tw = (W - pad * 2) / 3, ty = 12 * d, th = 26 * d;
+            for (int i = 0; i < 3; i++) {
+                float l = pad + i * tw + 2 * d, rr = pad + (i + 1) * tw - 2 * d;
+                boolean on = i == 0;
+                if (m3 && tabs == 1) { if (on) box(l + tw * 0.2f, ty + th - 3 * d, rr - tw * 0.2f, ty + th, 2 * d, c("TabActive")); }
+                else if (m3) { if (on) box(l, ty, rr, ty + th, th / 2, c("TabActive")); }
+                else box(l, ty, rr, ty + th, rad, c(on ? "TabActive" : "Tab"));
+                label(names[i], (l + rr) / 2, ty + th / 2, c(on || !m3 ? "Text" : "TextDisabled"), true, ts);
+            }
+            // toggle row
+            float y = ty + th + 22 * d;
+            label("God Mode", pad, y, c("Text"), false, ts);
+            if (m3) {
+                float sw = 40 * d, sh = 24 * d, sx = W - pad - sw;
+                box(sx, y - sh / 2, sx + sw, y + sh / 2, sh / 2, c("TabActive"));
+                p.setColor(c("Text")); canvas.drawCircle(sx + sw - sh / 2, y, sh * 0.36f, p);
+            } else {
+                float s = 18 * d, sx = W - pad - s;
+                box(sx, y - s / 2, sx + s, y + s / 2, rad * 0.6f, c("FrameBg"));
+                box(sx + 4 * d, y - s / 2 + 4 * d, sx + s - 4 * d, y + s / 2 - 4 * d, rad * 0.4f, c("CheckMark"));
+            }
+            // slider row
+            y += 28 * d;
+            label("Speed", pad, y, c("Text"), false, ts);
+            float sl = W * 0.42f, sr = W - pad, k = 0.62f, gx = sl + (sr - sl) * k;
+            if (m3) {
+                box(sl, y - 3 * d, gx - 6 * d, y + 3 * d, 3 * d, c("SliderFill"));
+                box(gx + 6 * d, y - 3 * d, sr, y + 3 * d, 3 * d, c("FrameBg"));
+                box(gx - 2 * d, y - 11 * d, gx + 2 * d, y + 11 * d, 2 * d, c("SliderGrab"));
+            } else {
+                box(sl, y - 9 * d, sr, y + 9 * d, rad, c("FrameBg"));
+                box(sl, y - 9 * d, gx, y + 9 * d, rad, c("SliderFill"));
+                box(gx - 5 * d, y - 9 * d, gx + 5 * d, y + 9 * d, rad, c("SliderGrab"));
+            }
+            // button
+            y += 30 * d;
+            float bw = 110 * d, bh = 26 * d;
+            float br = m3 ? bh / 2 : rad;
+            if (!m3) box(pad, y - bh / 2, pad + bw, y + bh / 2, br, c("Button"));
+            else if (btn == 0) box(pad, y - bh / 2, pad + bw, y + bh / 2, br, c("TabActive"));
+            else if (btn == 1) box(pad, y - bh / 2, pad + bw, y + bh / 2, br, c("Button"));
+            else if (btn == 2) { r.set(pad, y - bh / 2, pad + bw, y + bh / 2); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.2f * d); p.setColor(c("TextDisabled")); canvas.drawRoundRect(r, br, br, p); }
+            label("Teleport", pad + bw / 2, y, c("Text"), true, ts);
+            canvas = null;
+        }
     }
 
     /** take the selected game's current menu look as the synced look */
@@ -3509,6 +3735,7 @@ public class MainActivity extends Activity {
         Glass.lightAngle = st.glassLightAngle(); Glass.lightI = st.glassLight();
         Glass.frame();
         if (!Glass.on) Glass.backdrop = null;
+        AppBgView.frameMs = st.bgRate().equals("still") ? 0 : st.bgRate().equals("half") ? 66 : 33;
         appBg.set(bgk, st.bgStrength(), st.bgSpeed(), st.bgAnimate(), m3("surface"), m3("primary"), m3("secondary"), m3("tertiary"), m3("onSurface"), m3("primaryContainer"), st.bgFollow());
         appMenuBg.setVisibility(bgk.equals("menu") ? View.VISIBLE : View.GONE);
         appMenuBg.setAlpha(st.bgStrength());
@@ -3647,6 +3874,8 @@ public class MainActivity extends Activity {
         return clickableAt(top, wx - hostLoc[0] - top.getLeft(), wy - hostLoc[1] - top.getTop());
     }
 
+    final int[] magLoc = new int[2];
+
     void pointerAt(float wx, float wy, boolean pressed) {
         if (host == null) return;
         host.getLocationInWindow(hostLoc);
@@ -3654,6 +3883,11 @@ public class MainActivity extends Activity {
         View v = clickableAtWindow(wx, wy);
         if (v != hoverView) { if (v != null && !pressed) sfx.play("hover"); hoverView = v; }
         cursor.move(x, y, v != null);
+        // magnetic pull toward the centre of a small hovered control (big rows / cards would drag the cursor around)
+        if (v != null && v.getWidth() < dp(220) && v.getHeight() < dp(80)) {
+            v.getLocationInWindow(magLoc);
+            cursor.magnet(magLoc[0] - hostLoc[0] + v.getWidth() / 2f, magLoc[1] - hostLoc[1] + v.getHeight() / 2f);
+        } else cursor.magnet(-1, -1);
         appBg.px = x; appBg.py = y;
         Glass.lightAt(wx, wy);
     }
@@ -3796,6 +4030,7 @@ public class MainActivity extends Activity {
         d.addView(sSlider("Strength", "bgStrength", st.bgStrength(), 0, 1, 2, false));
         d.addView(sSlider("Speed", "bgSpeed", st.bgSpeed(), 0.1, 3, 2, false));
         d.addView(sBool("Animate", "animate", st.bgAnimate(), "off = still picture (less GPU)", false));
+        d.addView(sChoice("Frame rate", "bgRate", AppStyle.BG_RATES, AppStyle.BG_RATE_LABELS, st.bgRate(), false));
         d.addView(sBool("Follow pointer", "bgFollow", st.bgFollow(), "the background leans toward the cursor", false));
 
         d.addView(section("Motion"));
@@ -3834,7 +4069,7 @@ public class MainActivity extends Activity {
         sr.addView(withIcon(button("Paste style code", false, v -> pasteStyle(), false), "download"), lpm(0, -2, 1, 3));
         sr.addView(dangerButton("Reset all", v -> {
             JSONObject o = appLook.root;
-            for (String k : new String[]{"appTheme", "mode", "hue", "chroma", "design", "glassBlur", "glassTint", "glassRefraction", "glassDepth", "glassDispersion", "glassLightAngle", "glassLight", "bounce", "density", "swIcons", "bgFollow", "nav", "navLabels", "uiScale", "corners", "font", "appBg", "bgStrength", "bgSpeed", "animate",
+            for (String k : new String[]{"appTheme", "mode", "hue", "chroma", "design", "glassBlur", "glassTint", "glassRefraction", "glassDepth", "glassDispersion", "glassLightAngle", "glassLight", "bounce", "density", "swIcons", "bgFollow", "nav", "navLabels", "uiScale", "corners", "font", "appBg", "bgStrength", "bgSpeed", "animate", "bgRate",
                     "motion", "motionSpeed", "sfx", "sfxVol", "sfxPack", "sfxHover", "cursor", "cursorSize", "cursorColor", "cursorTrail", "hidePointer", "boot"}) o.remove(k);
             log("app style reset to defaults");
             styleChanged(true);
@@ -4018,7 +4253,38 @@ public class MainActivity extends Activity {
             frame = new CursorFrame(c, p);
             setContentView(frame);
             android.view.Window win = getWindow();
-            if (win != null) { win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); win.setLayout(-1, -1); win.setDimAmount(0.5f); }
+            if (win != null) { win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT)); win.setLayout(-1, -1); win.setDimAmount(st.motion() ? 0f : 0.5f); }
+        }
+
+        @Override public void show() { super.show(); if (cardView != null) openMotion(cardView); }
+
+        /** M3 motion: the scrim fades in, and the card grows out of the control that opened it (the hovered one) */
+        void openMotion(View card) {
+            if (!st.motion() || frame == null) return;
+            ColorDrawable scrim = new ColorDrawable(0);
+            frame.setBackground(scrim);
+            android.animation.ValueAnimator va = android.animation.ValueAnimator.ofInt(0, 128);
+            va.setDuration(mt(260));
+            va.addUpdateListener(a -> scrim.setColor(((int) a.getAnimatedValue()) << 24));
+            va.start();
+            View from = hoverView != null && hoverView.isAttachedToWindow() ? hoverView : null;
+            card.setAlpha(0f);
+            card.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    card.getViewTreeObserver().removeOnPreDrawListener(this);
+                    float dx = 0, dy = dp(24), sc = 0.88f;
+                    if (from != null) {   // container transform: start over the opener, at its size
+                        int[] a = new int[2], b = new int[2];
+                        from.getLocationOnScreen(a); card.getLocationOnScreen(b);
+                        dx = a[0] + from.getWidth() / 2f - (b[0] + card.getWidth() / 2f);
+                        dy = a[1] + from.getHeight() / 2f - (b[1] + card.getHeight() / 2f);
+                        sc = Math.max(0.15f, Math.min(0.9f, (float) from.getWidth() / Math.max(1, card.getWidth())));
+                    }
+                    card.setTranslationX(dx); card.setTranslationY(dy); card.setScaleX(sc); card.setScaleY(sc);
+                    card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0).translationY(0).setDuration(mt(460)).setInterpolator(spring()).start();
+                    return true;
+                }
+            });
         }
 
         void size(int w, int h) {
@@ -4110,12 +4376,8 @@ public class MainActivity extends Activity {
             if (neu != null) { buttons.addView(neu); buttons.addView(new View(MainActivity.this), lp(0, 1, 1)); }
             if (neg != null) buttons.addView(neg, lpGap(-2, -2, 0, dp(8), 0, 0, 0));
             if (pos != null) buttons.addView(pos, lpGap(-2, -2, 0, dp(8), 0, 0, 0));
-            super.show();
+            super.show();   // OverlayDialog.show runs the open motion
             sfx.play("open");
-            if (st.motion()) {
-                card.setAlpha(0f); card.setScaleX(0.88f); card.setScaleY(0.88f); card.setTranslationY(dp(24));
-                card.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0).setDuration(mt(420)).setInterpolator(spring()).start();
-            }
         }
     }
 

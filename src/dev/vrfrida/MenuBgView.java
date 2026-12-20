@@ -104,7 +104,7 @@ final class MenuBgView extends View {
         paint.setShader(null);
         paint.setColorFilter(null);
         // ~30 fps is plenty for a slow background, and leaves the CPU / battery to the game list (was every vsync)
-        if (src.animate()) postInvalidateDelayed(33);
+        if (src.animate() && AppBgView.frameMs > 0) postInvalidateDelayed(Math.max(AppBgView.frameMs, AppBgView.holdUntil - now));
     }
 
     List<Layer> patternSet(MenuCfg cfg) {
