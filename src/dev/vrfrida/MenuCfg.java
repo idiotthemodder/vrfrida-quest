@@ -38,7 +38,7 @@ final class MenuCfg {
         f.add(new Field(W, "rounding", "Rounding", Kind.INT, 0, 14, 0, null, false));
         f.add(new Field(W, "layout", "Layout", Kind.CHOICE, 0, 0, 0, null, false).opts("Rows", "Compact"));
         f.add(new Field(W, "verticalTabs", "Vertical Tabs", Kind.BOOL, 0, 0, 0, "tab buttons in a side rail", false));
-        f.add(new Field(L, "m3.ui", "UI Style", Kind.CHOICE, 0, 0, 0, null, false).opts("Classic", "Material 3"));
+        f.add(new Field(L, "m3.ui", "UI Style", Kind.CHOICE, 0, 0, 0, null, false).opts("Classic", "vrfrida App", "Material 3"));
         f.add(new Field(L, "m3.btn", "Button Style (M3)", Kind.CHOICE, 0, 0, 0, null, false).opts("Filled", "Tonal", "Outlined", "Text"));
         f.add(new Field(L, "m3.tabs", "Tab Style (M3)", Kind.CHOICE, 0, 0, 0, null, false).opts("Pills", "Underline"));
         f.add(new Field(L, "m3.icons", "Switch Icons (M3)", Kind.BOOL, 0, 0, 0, "check / cross inside the switch thumbs", false));
