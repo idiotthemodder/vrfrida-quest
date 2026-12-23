@@ -45,6 +45,24 @@ if old in s:
 else:
     sys.exit("build.sh: could not patch assemblies getter in bundled bridge (toolkit layout changed)")
 PY
+# Unity 6 (e.g. Brick Tag 2): no get_unityVersion icall and no version string near "il2cpp" in libil2cpp, so the
+# bridge throws "couldn't determine the Unity version". libunity.so keeps it as e.g. "6000.3.6f1": read it there.
+python3 - "$OUT/assets/frida-il2cpp-bridge.js" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = '        raise("couldn\'t determine the Unity version, please specify it manually");'
+new = '''        for (const range of Process.findModuleByName("libunity.so")?.enumerateRanges("r--") ?? []) {
+            for (const { address } of Memory.scanSync(range.base, range.size, "36 30 30 30 2e")) {
+                const v = address.readCString(16);
+                if (v != null && /^6\\d{3}\\.\\d{1,2}\\.\\d{1,2}[abcfp]\\d+$/.test(v)) return v;
+            }
+        }
+''' + old
+if s.count(old) == 1:
+    open(p, "w").write(s.replace(old, new, 1)); print("   patched bundled bridge: Unity 6 version from libunity.so")
+else:
+    sys.exit("build.sh: could not patch unity version fallback in bundled bridge (toolkit layout changed)")
+PY
 # native calls propagate faults instead of Frida stealing them (stolen ART faults crash the next GC, see the script)
 python3 patch_bridge_faults.py "$OUT/assets/frida-il2cpp-bridge.js"
 cp assets/appsafety_spoof.js "$OUT/assets/appsafety_spoof.js"
@@ -53,6 +71,7 @@ cp assets/appsafety_spoof.js "$OUT/assets/appsafety_spoof.js"
 frida-compile shellagent/vrshell_cursor.js -o "$OUT/assets/vrshell_cursor.js" -S -B iife -T none
 cp -r assets/fonts "$OUT/assets/fonts"   # bundled app fonts (Customize > Font)
 cp assets/sysmic.js "$OUT/assets/sysmic.js"   # system-wide mic soundboard (injected into audioserver)
+cp "$MODS/shellplus/shellplus.apk" "$OUT/assets/shellplus.apk"   # Tools > Shell+ installs it
 cp "$MODS/store/scan_rules.json" "$OUT/assets/scan_rules.json"   # store safety scan rules (the app also downloads newer ones)
 # patchkey/ is NOT bundled: the app makes / loads a per-device key (ApkPatch.keyDir)
 
@@ -103,6 +122,10 @@ echo "== package"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 cp "$INJECT" "$OUT/apk/lib/arm64-v8a/libfrida-inject.so"
 cp "$GADGET" "$OUT/apk/lib/arm64-v8a/libfrida-gadget.so"
+# loads mod libs inside patched games
+NDK=$(ls -d "$SDK"/ndk/* | tail -1)
+"$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" -shared -fPIC -O2 -Wall -s -Wl,-z,max-page-size=16384 \
+    native/libs_loader.c -llog -ldl -o "$OUT/apk/lib/arm64-v8a/libvrfrida-libs.so"
 (cd "$OUT" && zip -q unsigned.apk classes.dex)
 # NOLIB=1 ./build.sh  -> test build without frida-inject (installs on an x86_64 emulator, for looking at the ui)
 [ -n "${NOLIB:-}" ] || (cd "$OUT/apk" && zip -q -r ../unsigned.apk lib)

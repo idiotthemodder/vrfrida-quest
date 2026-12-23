@@ -20,6 +20,20 @@ final class ElfPatch {
     static final long DT_NULL = 0, DT_NEEDED = 1, DT_STRTAB = 5, DT_STRSZ = 10;
     static final int SHT_DYNAMIC = 6;
 
+    /** makes `so` need `lib` instead of `old` (same length) if it needs that already, else adds it. null = nothing to do */
+    static byte[] need(byte[] so, String lib, String old) throws Exception {
+        if (lib.length() != old.length()) throw new Exception(lib + " and " + old + " must be the same length");
+        // our own patch used up the PT_NOTE, so a lib patched before can't take a second entry: rename the one it has
+        byte[] from = ("\0" + old + "\0").getBytes(StandardCharsets.UTF_8), to = ("\0" + lib + "\0").getBytes(StandardCharsets.UTF_8);
+        byte[] out = null;
+        for (int i = 0; i + from.length <= so.length; i++) {
+            if (so[i + 4] != from[4] || !Arrays.equals(from, Arrays.copyOfRange(so, i, i + from.length))) continue;
+            if (out == null) out = so.clone();
+            System.arraycopy(to, 0, out, i, to.length);
+        }
+        return out != null ? out : addNeeded(so, lib);
+    }
+
     /** the patched file, or null if `lib` is already a DT_NEEDED of it */
     static byte[] addNeeded(byte[] so, String lib) throws Exception {
         ByteBuffer b = ByteBuffer.wrap(so).order(ByteOrder.LITTLE_ENDIAN);

@@ -142,11 +142,15 @@ public class MainActivity extends Activity {
         Sounds.maxSec = dev.vrfrida.Settings.prefs(this).getInt("soundMaxSec", 0);
         updater = new Updater(this, this::log);
         store = new Store(this, this::log);
-        noRoot = new NoRoot(this, this::log, () -> { setBusy(false); bg.execute(this::scanGames); });
+        noRoot = new NoRoot(this, this::log, () -> { setBusy(false); bg.execute(() -> { scanGames(); if (rootOk) core.syncLibWatcher(); }); });
         look = new MenuLook(this);
         appLook = MenuCfg.parse(look, dev.vrfrida.Settings.prefs(this).getString("applook", "{}"));
         globalCfg = MenuCfg.parse(look, dev.vrfrida.Settings.globalLook(this));
         st = new AppStyle(appLook.root);
+        // people who already used vrfrida don't get the first launch setup
+        SharedPreferences sp0 = dev.vrfrida.Settings.prefs(this);
+        if (!sp0.contains("setupDone")) sp0.edit().putBoolean("setupDone", sp0.getBoolean("m3xIntro", false)).apply();
+        boolean firstRun = !sp0.getBoolean("setupDone", false);
         String introBg = null, introPack = null;
         if (!dev.vrfrida.Settings.prefs(this).getBoolean("m3xIntro", false)) {
             introBg = st.bg(); introPack = st.sfxPack();
@@ -155,9 +159,11 @@ public class MainActivity extends Activity {
             appLookChanged(false);
         }
         sfx = new UiSfx(this);
+        builtDpi = getResources().getConfiguration().densityDpi;
         uxpKey = uxpSignature();
         buildHost();
         rebuild();
+        if (firstRun) { configureSfx(true); showSetup(false); return; }   // setup runs startup() itself
         if (b == null && !st.boot().equals("off")) showBoot(true);
         else configureSfx(false);
         bg.execute(() -> { try { startup(); } finally { ui.post(this::bootReady); } });
@@ -172,6 +178,8 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (setup != null) setup.resumed();      // back from a permission page or root app
+        if (System.currentTimeMillis() - menuPending().lastModified() < MENU_UNDO_S * 1000L) askKeepMenu();
         if (pendingAuto != null) ui.postDelayed(() -> { if (pendingAuto != null) pendingAuto.run(); }, 2500);
         String k = uxpSignature();
         if (!k.equals(uxpKey)) { uxpKey = k; rebuild(); }       // UXpatcher colors changed while we were away
@@ -201,6 +209,10 @@ public class MainActivity extends Activity {
         rootOk = Root.available();
         if (!rootOk) { try { Thread.sleep(1500); } catch (InterruptedException ignored) {} rootOk = Root.available(); }
         log(rootOk ? "root ok" : "root check failed");
+        if (rootOk) {
+            String err = Root.allowFrida();
+            log(err.isEmpty() ? "SELinux rules for frida-inject added, enforcing is fine" : "couldn't add SELinux rules, injecting may need Permissive (Device tab): " + err);
+        }
         if (rootOk) { String err = Updater.lastRootInstallError(); if (err != null) log("the last update didn't install: " + err); }
         autoCheckUpdate();   // after the root check: with root a found update installs by itself
         if (!rootOk) {
@@ -223,6 +235,7 @@ public class MainActivity extends Activity {
         look.bitmaps.clear();          // pattern pngs exist now
         if (rootOk && !new File(core.injector()).isFile()) log("frida-inject is missing from the app (" + core.injector() + "), rebuild the apk");
         if (rootOk) core.syncLibWatcher();
+        if (rootOk) { String r = Root.sh(QuestTools.RESUME).out; if (!r.isEmpty()) log(r); }
         if (rootOk) ui.post(this::syncQuestPointer);
         scanGames();
     }
@@ -564,12 +577,12 @@ public class MainActivity extends Activity {
 
     static String cap(String s) { return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1); }
 
-    // ---------------------------------------------------------------- native libs (root)
+    // ---------------------------------------------------------------- native libs
     static final int REQ_PICK_LIB = 4712;
     String libPickPkg;
 
     void pickLib() {
-        if (sel == null || !rootOk) return;
+        if (sel == null) return;
         libPickPkg = sel.ai.packageName;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
         try { startActivityForResult(i, REQ_PICK_LIB); }
@@ -587,9 +600,9 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {}
             try {
                 File f = core.importLib(pkg, uri, name);
-                log("added " + f.getName() + " for " + pkg + ": it loads every time the game starts");
-                core.syncLibWatcher();
-                if (!core.pidOf(pkg).isEmpty()) log("the game is running now: restart it to load the new lib");
+                log("added " + f.getName() + " for " + pkg + ": " + (rootOk ? "it loads when the game starts" : "Patch + install puts it into the game"));
+                if (rootOk) core.syncLibWatcher();
+                if (rootOk && !core.pidOf(pkg).isEmpty()) log("the game is running now: restart it to load the new lib");
             } catch (Exception e) {
                 log("couldn't add that lib: " + e.getMessage());
             }
@@ -871,8 +884,8 @@ public class MainActivity extends Activity {
 
     void removeLib(File f) {
         io.execute(() -> {
-            log(f.delete() ? "removed " + f.getName() + " (a running game keeps it until it restarts)" : "couldn't remove " + f);
-            core.syncLibWatcher();
+            log(f.delete() ? "removed " + f.getName() + " " + (rootOk ? "(a running game keeps it until it restarts)" : "(a patched game keeps it until you repatch)") : "couldn't remove " + f);
+            if (rootOk) core.syncLibWatcher();
             ui.post(this::rebuild);
         });
     }
@@ -891,8 +904,11 @@ public class MainActivity extends Activity {
         LinearLayout r = hbox();
         r.addView(withIcon(button("Add .so", ls.isEmpty(), v -> pickLib(), true), "upload"), lpm(0, -2, 1, 3));
         d.addView(r);
-        TextView h = text("arm64 libs (ByNameModding etc.) loaded into the game every time it starts, also from the Quest Library. "
-                + "Log: " + Core.libsLog().getPath(), 12, col("TextDisabled"));
+        List<String> in = sel != null && sel.patched ? NoRoot.patchedLibs(sel.ai) : null;
+        TextView h = text("arm64 mod libs (ByNameModding etc.). "
+                + (in != null ? "Patched into this game: " + String.join(", ", in) + ". Repatch after changing the list. Log: " + NoRoot.libsLog(pkg)
+                : rootOk ? "They load when the game starts, also from the Quest Library. After a reboot, open vrfrida once first. Or put them into the game with Patch + install. Log: " + Core.libsLog().getPath()
+                : "Add one, then press " + (sel != null && sel.patched ? "Repatch + update" : "Patch + install") + " to put it into the game, with or without the menu."), 12, col("TextDisabled"));
         h.setPadding(0, dp(2), 0, 0);
         d.addView(h);
         return d;
@@ -903,7 +919,7 @@ public class MainActivity extends Activity {
         if (!rootOk) {
             job("launch (no root)", g -> {
                 core.launch(g.ai.packageName, false);
-                log(g.patched ? "launching " + g.label + ", it's patched so the menu loads by itself after " + cfg.delay + "s"
+                log(g.patched ? "launching " + g.label + ", it's patched so " + (NoRoot.isPatched(g.ai) ? "the menu loads by itself after " + cfg.delay + "s" : "your libs load by themselves")
                         : "launched " + g.label + " without the menu: no root, so use Patch + install below to get the menu in it");
             }, false);
             return;
@@ -995,22 +1011,27 @@ public class MainActivity extends Activity {
             return;
         }
         Game target = sel;
-        Runnable go = () -> job("patch + install (no root)", g -> {
+        List<File> libs = Core.libs(target.ai.packageName);
+        java.util.function.BiConsumer<Boolean, List<File>> go = (menu, ls) -> job("patch + install (no root)", g -> {
             String pkg = g.ai.packageName;
             boolean update = noRoot.signedByUs(pkg);
-            List<File> apks = noRoot.patch(core, g.ai, cfg);
+            List<File> apks = noRoot.patch(core, g.ai, cfg, menu, ls);
             log(update ? "installed copy is already ours: installing as an update (game data kept)" : "patched, now the store copy has to go");
             ui.post(() -> noRoot.install(pkg, apks, !update));
         }, true);
-        if (noRoot.signedByUs(target.ai.packageName)) { go.run(); return; }
-        new M3Dialog()
+        boolean ours = noRoot.signedByUs(target.ai.packageName);
+        if (ours && libs.isEmpty()) { go.accept(true, libs); return; }
+        StringBuilder names = new StringBuilder();
+        for (File f : libs) names.append("  ").append(f.getName()).append('\n');
+        M3Dialog q = new M3Dialog()
                 .title("Patch " + target.label + "?")
-                .message("The patched game has a different signature, so after patching the store copy is uninstalled first.\n\n" +
+                .message((libs.isEmpty() ? "" : "Libs that go in:\n" + names + "\nLibs only leaves out the menu and Frida.\n\n") + (ours ? "Installs as an update, your game data stays." : "The patched game has a different signature, so after patching the store copy is uninstalled first.\n\n" +
                         "Android deletes the game's local data with it (offline progress, settings). Anything saved to your account online stays. " +
-                        "The OBB folder is moved aside and put back.\n\nA store update later replaces the patched game: just patch again.")
-                .positive("Patch", (dl, w) -> go.run())
-                .negative("Cancel", null)
-                .show();
+                        "The OBB folder is moved aside and put back.\n\nA store update later replaces the patched game: just patch again."))
+                .positive(libs.isEmpty() ? "Patch" : "Menu + libs", (dl, w) -> go.accept(true, libs))
+                .negative("Cancel", null);
+        if (!libs.isEmpty()) q.neutral("Libs only", (dl, w) -> go.accept(false, libs));
+        q.show();
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
@@ -1018,6 +1039,16 @@ public class MainActivity extends Activity {
         if (noRoot != null) noRoot.onActivityResult(req);
         if (req == REQ_PICK_LIB) onLibPicked(res, data);
         if (req == REQ_PICK_SOUNDS) onSoundsPicked(res, data);
+    }
+
+    int builtDpi;
+
+    /** display scale changed while open: every size was worked out from the old one */
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        if (c.densityDpi == builtDpi) return;
+        builtDpi = c.densityDpi;
+        styleChanged(true);
     }
 
     @Override protected void onDestroy() {
@@ -1054,7 +1085,7 @@ public class MainActivity extends Activity {
      * vrfrida is in front and idle: reopening it after the install would pull you out of a game
      */
     void autoInstall(Updater.Release r) {
-        if (!resumed || busy) { pendingAuto = () -> autoInstall(r); return; }
+        if (!resumed || busy || setup != null) { pendingAuto = () -> autoInstall(r); return; }
         pendingAuto = null;
         boolean[] stop = {false};
         snack("Updating to " + r.tag + " in a few seconds (root, no prompt)", "Not now", () -> stop[0] = true);
@@ -1674,6 +1705,7 @@ public class MainActivity extends Activity {
         if (animateNext) { animateNext = false; enterMotion(body); }
         refreshLogs();
         updateStatusLine();
+        if (setup != null) setup.refresh();
     }
 
     Bitmap logo;
@@ -2106,7 +2138,7 @@ public class MainActivity extends Activity {
     }
 
     String detailLine(Game g) {
-        return g.ai.packageName + "   ·   bridge " + g.bridge + (g.patched ? "   ·   Frida Gadget patched" : "") + (g.injected ? "   ·   menu loaded" : g.running ? "   ·   running" : "");
+        return g.ai.packageName + "   ·   bridge " + g.bridge + (g.patched ? "   ·   patched" : "") + (g.injected ? "   ·   menu loaded" : g.running ? "   ·   running" : "");
     }
 
     View gameDetail() {
@@ -2164,13 +2196,14 @@ public class MainActivity extends Activity {
             d.addView(w);
         }
         TextView nr = text(sel.patched
-                ? "Patched: the menu starts by itself in this game. Repatch after changing plugins / menu or after a store update (installs as an update, keeps game data)."
+                ? "Patched: " + (NoRoot.isPatched(sel.ai) ? "the menu starts by itself" : "your libs start by themselves") + " in this game. Repatch after changing plugins / menu or after a store update (installs as an update, keeps game data)."
                 : "Copies the game, adds Frida Gadget + the menu, re-signs it and installs it. The first time the store copy is uninstalled (Android deletes its local data; online saves stay). Uses Menu Delay and V8 from below.", 12, col("TextDisabled"));
         nr.setPadding(0, dp(2), 0, 0);
         d.addView(nr);
+        String pkg = sel.ai.packageName;
+        d.addView(libsBox(pkg));
 
         d.addView(section("Launch options"));
-        String pkg = sel.ai.packageName;
         d.addView(row("Menu Delay (s)", slider(cfg.delay, 0, 120, 0, v -> { cfg.delay = (int) Math.round(v); cfg.save(this, pkg); })));
         d.addView(row("Synced look", checkbox(cfg.followGlobal, "use the All games look from the Menu Look tab", v -> { cfg.followGlobal = v; cfg.save(this, pkg); })));
         if (rootOk) d.addView(row("Auth spoof", checkbox(cfg.authSpoof, "spoof root in appsafety so games authenticate (needed by most)", v -> { cfg.authSpoof = v; cfg.save(this, pkg); if (!v && rootOk) io.execute(() -> core.stopSpoof(true)); })));
@@ -2200,8 +2233,6 @@ public class MainActivity extends Activity {
             Core.setMicGame(this, pkg, v);
             io.execute(this::pushSoundsNow);   // on: copies the sounds in, off: removes them
         })));
-        if (rootOk) d.addView(libsBox(pkg));
-
         d.addView(section("Fonts (every game)"));
         LinearLayout rf = hbox();
         rf.addView(withIcon(button("Font library", false, v -> fontManager(), false), "article"), lpm(0, -2, 1, 3));
@@ -2809,6 +2840,11 @@ public class MainActivity extends Activity {
         int c(String k, float a) { float[] v = mc.get(k); return v == null ? 0xFFFF00FF : MenuLook.argb(v, a); }
 
         void box(float l, float t, float rr, float b, float rad, int col) { r.set(l, t, rr, b); p.setStyle(Paint.Style.FILL); p.setColor(col); canvas.drawRoundRect(r, rad, rad, p); }
+        /** Liquid Glass: lit edge + sheen on the upper half */
+        void rim(float l, float t, float rr, float b, float rad, float d) {
+            box(l, t, rr, (t + b) / 2, rad, 0x14FFFFFF);
+            r.set(l, t, rr, b); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.2f * d); p.setColor(0x59FFFFFF); canvas.drawRoundRect(r, rad, rad, p);
+        }
         void label(String s, float x, float y, int col, boolean center, float size) {
             p.setStyle(Paint.Style.FILL); p.setColor(col); p.setTextSize(size); p.setTextAlign(center ? Paint.Align.CENTER : Paint.Align.LEFT);
             canvas.drawText(s, x, y - (p.descent() + p.ascent()) / 2, p);
@@ -2818,8 +2854,7 @@ public class MainActivity extends Activity {
         @Override protected void onDraw(Canvas cv) {
             canvas = cv;
             float d = getResources().getDisplayMetrics().density, W = getWidth(), pad = 16 * d;
-            boolean m3 = cfg.num("m3.ui") >= 1;
-            int btn = (int) cfg.num("m3.btn"), tabs = (int) cfg.num("m3.tabs");
+            boolean m3 = cfg.num("m3.ui") >= 1, glass = cfg.num("m3.ui") == 2;
             float rad = (float) (cfg.num("rounding") * 2 * d * 0.45), ts = (float) (cfg.num("fontSize") * d * 0.8);
             p.setTypeface(medium());
             // tab bar
@@ -2828,8 +2863,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 3; i++) {
                 float l = pad + i * tw + 2 * d, rr = pad + (i + 1) * tw - 2 * d;
                 boolean on = i == 0;
-                if (m3 && tabs == 1) { if (on) box(l + tw * 0.2f, ty + th - 3 * d, rr - tw * 0.2f, ty + th, 2 * d, c("TabActive")); }
-                else if (m3) { if (on) box(l, ty, rr, ty + th, th / 2, c("TabActive")); }
+                if (m3) { if (on) { box(l, ty, rr, ty + th, th / 2, c("TabActive", glass ? 0.6f : 1)); if (glass) rim(l, ty, rr, ty + th, th / 2, d); } }
                 else box(l, ty, rr, ty + th, rad, c(on ? "TabActive" : "Tab"));
                 label(names[i], (l + rr) / 2, ty + th / 2, c(on || !m3 ? "Text" : "TextDisabled"), true, ts);
             }
@@ -2862,10 +2896,8 @@ public class MainActivity extends Activity {
             y += 30 * d;
             float bw = 110 * d, bh = 26 * d;
             float br = m3 ? bh / 2 : rad;
-            if (!m3) box(pad, y - bh / 2, pad + bw, y + bh / 2, br, c("Button"));
-            else if (btn == 0) box(pad, y - bh / 2, pad + bw, y + bh / 2, br, c("TabActive"));
-            else if (btn == 1) box(pad, y - bh / 2, pad + bw, y + bh / 2, br, c("Button"));
-            else if (btn == 2) { r.set(pad, y - bh / 2, pad + bw, y + bh / 2); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.2f * d); p.setColor(c("TextDisabled")); canvas.drawRoundRect(r, br, br, p); }
+            box(pad, y - bh / 2, pad + bw, y + bh / 2, br, c("Button", glass ? 0.6f : 1));
+            if (glass) rim(pad, y - bh / 2, pad + bw, y + bh / 2, br, d);
             label("Teleport", pad + bw / 2, y, c("Text"), true, ts);
             canvas = null;
         }
@@ -3776,6 +3808,29 @@ public class MainActivity extends Activity {
         configureSfx(withSound);
     }
 
+    Setup setup;
+
+    /** first launch setup (Setup.java), under the cursor and over everything else */
+    void showSetup(boolean again) {
+        if (setup != null) return;
+        setup = new Setup(this, again);
+        host.addView(setup, host.indexOfChild(cursor), new FrameLayout.LayoutParams(-1, -1));
+        setupCovers(true);
+    }
+
+    /** nothing behind the setup screen shows, so it doesn't draw either */
+    void setupCovers(boolean on) { slot.setVisibility(on ? View.INVISIBLE : View.VISIBLE); appBg.setVisibility(on ? View.INVISIBLE : View.VISIBLE); }
+
+    void setupGone() {
+        if (setup == null) return;
+        host.removeView(setup);
+        setup = null;
+        if (pendingAuto != null) pendingAuto.run();
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() { if (setup == null || !setup.back()) super.onBackPressed(); }
+
     void bootReady() { if (boot != null) boot.ready(); }
 
     /**
@@ -3870,7 +3925,7 @@ public class MainActivity extends Activity {
     View clickableAtWindow(float wx, float wy) {
         if (host == null) return null;
         host.getLocationInWindow(hostLoc);
-        View top = boot != null ? boot : slot;
+        View top = boot != null ? boot : setup != null ? setup : slot;
         return clickableAt(top, wx - hostLoc[0] - top.getLeft(), wy - hostLoc[1] - top.getTop());
     }
 
@@ -3931,8 +3986,8 @@ public class MainActivity extends Activity {
         if (rebuild) rebuild(); else applyHostStyle();
     }
 
-    View sChoice(String label, String key, String[] vals, String[] labels, String cur, boolean rebuild) {
-        return row(label, combo(labels, AppStyle.index(vals, cur), i -> { st.put(key, vals[i]); styleChanged(rebuild); }));
+    View sChoice(String label, String key, String[] vals, String[] labels, String cur) {
+        return row(label, combo(labels, AppStyle.index(vals, cur), i -> { st.put(key, vals[i]); styleChanged(true); }));   // the rebuild also shows the new pick
     }
 
     View sBool(String label, String key, boolean cur, String desc, boolean rebuild) {
@@ -3994,7 +4049,7 @@ public class MainActivity extends Activity {
         d.addView(intro);
 
         d.addView(section("Style"));
-        d.addView(sChoice("Design", "design", AppStyle.DESIGNS, AppStyle.DESIGN_LABELS, st.design(), true));
+        d.addView(sChoice("Design", "design", AppStyle.DESIGNS, AppStyle.DESIGN_LABELS, st.design()));
         if (st.glass()) {
             d.addView(sSlider("Frost", "glassBlur", st.glassBlur(), 0, 1, 2, false));
             d.addView(sSlider("Refraction", "glassRefraction", st.glassRefraction(), 0, 1, 2, false));
@@ -4014,23 +4069,23 @@ public class MainActivity extends Activity {
             d.addView(sSlider("Hue", "hue", st.hue(), 0, 359, 0, true));
             d.addView(sSlider("Colorfulness", "chroma", st.chroma(), 0, 110, 0, true));
         }
-        d.addView(sChoice("Mode", "mode", AppStyle.MODES, AppStyle.MODE_LABELS, st.mode(), true));
+        d.addView(sChoice("Mode", "mode", AppStyle.MODES, AppStyle.MODE_LABELS, st.mode()));
 
         d.addView(section("Layout"));
-        d.addView(sChoice("Navigation", "nav", AppStyle.NAV, AppStyle.NAV_LABELS, st.nav(), true));
+        d.addView(sChoice("Navigation", "nav", AppStyle.NAV, AppStyle.NAV_LABELS, st.nav()));
         d.addView(sBool("Tab labels", "navLabels", st.navLabels(), "names under the tab icons", true));
         d.addView(sSlider("UI size", "uiScale", st.uiScale(), 0.7, 1.5, 2, true));
         d.addView(sSlider("Corner roundness", "corners", st.corners(), 0, 2.5, 2, true));
         d.addView(sSlider("Spacing", "density", st.density(), 0.6, 1.6, 2, true));
         d.addView(sBool("Switch icons", "swIcons", st.swIcons(), "check / cross inside the switch thumb", true));
-        d.addView(sChoice("Font", "font", AppStyle.FONTS, AppStyle.FONT_LABELS, st.font(), true));
+        d.addView(sChoice("Font", "font", AppStyle.FONTS, AppStyle.FONT_LABELS, st.font()));
 
         d.addView(section("Background"));
-        d.addView(sChoice("App background", "appBg", AppStyle.BGS, AppStyle.BG_LABELS, st.bg(), true));
+        d.addView(sChoice("App background", "appBg", AppStyle.BGS, AppStyle.BG_LABELS, st.bg()));
         d.addView(sSlider("Strength", "bgStrength", st.bgStrength(), 0, 1, 2, false));
         d.addView(sSlider("Speed", "bgSpeed", st.bgSpeed(), 0.1, 3, 2, false));
         d.addView(sBool("Animate", "animate", st.bgAnimate(), "off = still picture (less GPU)", false));
-        d.addView(sChoice("Frame rate", "bgRate", AppStyle.BG_RATES, AppStyle.BG_RATE_LABELS, st.bgRate(), false));
+        d.addView(sChoice("Frame rate", "bgRate", AppStyle.BG_RATES, AppStyle.BG_RATE_LABELS, st.bgRate()));
         d.addView(sBool("Follow pointer", "bgFollow", st.bgFollow(), "the background leans toward the cursor", false));
 
         d.addView(section("Motion"));
@@ -4040,7 +4095,7 @@ public class MainActivity extends Activity {
 
         d.addView(section("Sounds"));
         d.addView(sBool("UI sounds", "sfx", st.sfx(), "clicks, tab switches, toggles, job done / failed", false));
-        d.addView(sChoice("Sound pack", "sfxPack", AppStyle.PACKS, AppStyle.PACK_LABELS, st.sfxPack(), false));
+        d.addView(sChoice("Sound pack", "sfxPack", AppStyle.PACKS, AppStyle.PACK_LABELS, st.sfxPack()));
         d.addView(sSlider("Volume", "sfxVol", st.sfxVol(), 0, 1, 2, false));
         d.addView(sBool("Hover ticks", "sfxHover", st.sfxHover(), "soft tick when the pointer moves onto a button", false));
         LinearLayout test = null;
@@ -4052,16 +4107,18 @@ public class MainActivity extends Activity {
         }
 
         d.addView(section("Cursor"));
-        d.addView(sChoice("Cursor", "cursor", AppStyle.CURSORS, AppStyle.CURSOR_LABELS, st.cursor(), false));
+        d.addView(sChoice("Cursor", "cursor", AppStyle.CURSORS, AppStyle.CURSOR_LABELS, st.cursor()));
         d.addView(sSlider("Cursor size", "cursorSize", st.cursorSize(), 8, 48, 0, false));
-        d.addView(sChoice("Cursor color", "cursorColor", AppStyle.CURSOR_COLORS, AppStyle.CURSOR_COLOR_LABELS, st.cursorColor(), false));
+        d.addView(sChoice("Cursor color", "cursorColor", AppStyle.CURSOR_COLORS, AppStyle.CURSOR_COLOR_LABELS, st.cursorColor()));
         d.addView(sBool("Trail", "cursorTrail", st.cursorTrail(), "fading dots behind the cursor", false));
 
         d.addView(sBool("Hide Quest pointer" + (rootOk ? "" : " (needs root)"), "hidePointer", st.hidePointer(), "hides the Quest's own dot over this app only (a small agent in the system shell), so just your cursor shows", false));
 
         d.addView(section("Boot screen"));
-        d.addView(sChoice("Boot animation", "boot", AppStyle.BOOTS, AppStyle.BOOT_LABELS, st.boot(), false));
+        d.addView(sChoice("Boot animation", "boot", AppStyle.BOOTS, AppStyle.BOOT_LABELS, st.boot()));
         d.addView(row("Preview", withIcon(button("Play boot screen", false, v -> { showBoot(true); ui.postDelayed(this::bootReady, 400); }, false), "play")));
+
+        d.addView(row("Setup", withIcon(button("Run setup again", false, v -> showSetup(true), false), "refresh")));
 
         d.addView(section("Share / reset"));
         LinearLayout sr = hbox();
@@ -4116,6 +4173,298 @@ public class MainActivity extends Activity {
             {"debug.oculus.foveation.level", "Fixed foveation", "Default|0|1|2|3|4"},
     };
 
+    // FreeXR's safe-root-things: {preference, label, options, values, "restart" = the shell only reads it when it starts}. Which ones
+    // exist depends on the Horizon OS version, so the rows come from what oculuspreferences can read on this headset
+    static final String[][] TWEAKS = {
+            {"debug_navigator_state", "Home menu", "Dock|Navigator", "0|1", "restart"},
+            {"navigator_enabled", "Home menu", "Dock|Navigator", "false|true", "restart"},   // goes through BOOT_CONFIG, see homeMenu
+            {"navigator_background_disabled", "Navigator background fog", "On|Off", "false|true", "restart"},
+            {"panel_scaling", "Resize panels", "On|Off", "true|false", "restart"},
+            {"debug_infinite_spatial_panels_enabled", "Unlimited floating panels", "On|Off", "true|false", "restart"},
+            {"ocui_hulk_ui_enabled", "Hulk UI colors", "On|Off", "true|false", "restart"},
+            {"shell_immersive_transitions_enabled", "App transition", "Immersive|Void", "true|false", "restart"},
+            {"shell_teleport_anywhere", "Teleport anywhere at home", "On|Off", "true|false", ""},
+            {"passthrough_on_demand_enabled", "Double tap for passthrough", "On|Off", "true|false", ""},
+            {"vrshell_skip_launchcheck_requires_controllers_enabled", "Open VR apps without controllers", "On|Off", "true|false", ""},
+    };
+    // {package, component (older OS name after |), label, option while enabled, option while disabled}
+    static final String[][] PARTS = {
+            {"com.oculus.vrshell", "com.oculus.panelapp.controlbar.ControlBarActivity|com.oculus.panelapp.controlbar.ControlBarPanelService", "Bar under apps", "Shown", "Hidden"},
+            {"com.oculus.systemux", "com.oculus.panelapp.bugreporter.BugReporterActivity", "Report button shortcut", "Report menu", "Library"},
+    };
+    static final String LED = "/sys/class/leds/", SHELL_RESTART = "am force-stop com.oculus.vrshell";
+    static File ledPid() { return new File(Paths.RUN, "led.pid"); }
+
+    // vrshell overwrites navigator_enabled on every start, so the pref alone does nothing. It merges this file over its own config
+    // after that, which is how Singularity switches the home menu too
+    static final String BOOT_CONFIG = "/sdcard/boot_config.json";
+
+    /** script that switches the home menu; everything else in the file stays (it can hold the app that opens at boot) */
+    static String homeMenu(String config, boolean navigator) throws org.json.JSONException {
+        JSONObject c = new JSONObject(config.isEmpty() ? "{}" : config);
+        JSONObject sys = c.optJSONObject("systemConfiguration");
+        if (sys == null) c.put("systemConfiguration", sys = new JSONObject());
+        sys.put("navigatorEnabled", navigator);
+        return "printf '%s\\n' " + Root.q(c.toString(4)) + " > " + BOOT_CONFIG + " || exit 1\n"
+                + setPref("debug_enable_boot_configuration_overrides", "true") + "\n" + setPref("navigator_enabled", "" + navigator) + "\n"
+                + "pm " + (navigator ? "enable" : "disable") + " --user 0 com.oculus.systemux/com.oculus.common.navigatoritempinningservice.NavigatorItemPinningService 2>&1\n"
+                + "oculuspreferences --getc debug_enable_boot_configuration_overrides | grep -q ': true\\]' || exit 1\n";
+    }
+
+    static String setPref(String key, String v) { return "oculuspreferences --setc " + key + " " + v + " 2>&1"; }
+
+    static final int MENU_UNDO_S = 120;
+    static File menuPending() { return new File(Paths.RUN, "menu.pending"); }
+    M3Dialog keepDlg;
+
+    /** the shell restart can close this app's window, dialog included: onResume asks again while the undo timer runs */
+    void askKeepMenu() {
+        if (keepDlg != null) keepDlg.dismiss();
+        keepDlg = new M3Dialog().title("Keep this home menu?").message("Without Keep it switches back about " + MENU_UNDO_S / 60 + " minutes after the change. If this window closes, open vrfrida again to get back here.")
+                // deleted without root first: right after a cold start the root check isn't done yet
+                .positive("Keep", (dl, w) -> { if (menuPending().delete()) log("home menu kept"); else tool("keep home menu", "rm " + Root.q(menuPending().getPath()) + " && echo kept || { echo 'too late, it already switched back'; exit 1; }"); })
+                .negative("Let it switch back", null);
+        keepDlg.show();
+    }
+
+    View tweakRow(String[] t) {
+        String[] vals = t[3].split("\\|"), opts = t[2].split("\\|");
+        String cur = props.get("pref." + t[0]);
+        int idx = java.util.Arrays.asList(vals).indexOf(cur);
+        if (idx < 0) { opts = (t[2] + "|Now: " + cur).split("\\|"); idx = 2; }
+        String[] names = opts;
+        return row(t[1], combo(opts, idx, i -> {
+            if (i >= vals.length) return;
+            // the tool exits 0 even when it refuses, so read the value back
+            String set, back;
+            if (t[0].equals("navigator_enabled")) {
+                try { set = homeMenu(props.getOrDefault("bootconfig", ""), i == 1); back = homeMenu(props.getOrDefault("bootconfig", ""), "true".equals(cur)); }
+                catch (org.json.JSONException e) { log(BOOT_CONFIG + " isn't valid JSON, fix or delete it first: " + e.getMessage()); sfx.play("error"); return; }
+            } else { back = setPref(t[0], cur); set = setPref(t[0], vals[i]) + "\noculuspreferences --getc " + t[0] + " | grep -q ': " + vals[i] + "\\]' || exit 1\n"; }
+            String what = t[1] + " -> " + names[i];
+            if (t[4].isEmpty()) { tool(what, set); return; }
+            boolean menu = t[1].startsWith("Home menu");
+            confirm(what + "?", "Restarts the Quest shell, so the menus go away for a few seconds. If games get sent back to home afterwards, reboot the headset."
+                    + (menu ? "\n\nIt switches back by itself after " + MENU_UNDO_S / 60 + " minutes unless you press Keep. If vrfrida closes, open it again to see Keep." : ""), "Switch", () -> {
+                if (!menu) { tool(what, set + SHELL_RESTART); return; }
+                // a broken home menu could leave no way back into this app, so a detached script undoes it
+                String keep = Root.q(menuPending().getPath()), id = "" + System.currentTimeMillis();   // id: an older switch's timer must not undo this one
+                String undo = "sleep " + MENU_UNDO_S + "; [ \"$(cat " + keep + " 2>/dev/null)\" = " + id + " ] || exit; rm -f " + keep + "\n(" + back + ")\n" + SHELL_RESTART;
+                tool(what, set + "echo " + id + " > " + keep + "\nsetsid sh -c " + Root.q(undo) + " < /dev/null > /dev/null 2>&1 &\n" + SHELL_RESTART);
+                askKeepMenu();
+            });
+        }));
+    }
+
+    void tweaksSection(LinearLayout d) {
+        d.addView(section("Quest tweaks"));
+        TextView th = text("From FreeXR's safe-root-things. They stay after a reboot, except the LED.", 13, m3("onSurfaceVariant"));
+        th.setPadding(dp(4), 0, 0, dp(4));
+        d.addView(th);
+        List<String> missing = new ArrayList<>();
+        boolean oldMenu = props.containsKey("pref.debug_navigator_state");
+        for (String[] t : TWEAKS) {
+            if (t[0].equals("navigator_enabled") && oldMenu) continue;
+            if (props.containsKey("pref." + t[0])) d.addView(tweakRow(t));
+            else if (!t[0].equals("debug_navigator_state") || !props.containsKey("pref.navigator_enabled")) missing.add(t[1]);
+        }
+        for (String[] p : PARTS) {
+            String c = props.get("part." + p[0]);
+            if (c == null) { missing.add(p[2]); continue; }
+            boolean off = c.endsWith(" off");
+            String comp = p[0] + "/" + c.split(" ")[0];
+            d.addView(row(p[2], combo(new String[]{p[3], p[4]}, off ? 1 : 0, i -> confirm(p[2] + " -> " + p[3 + i] + "?",
+                    "Restarts " + (p[0].endsWith("vrshell") ? "the Quest shell" : "the Quest system UI") + ", so the menus go away for a few seconds. If games get sent back to home afterwards, reboot the headset.", "Switch",
+                    // not disable-user: Android only takes that for whole packages. pm exits 0 even when refused, so check what it says
+                    () -> tool(p[2] + " -> " + p[3 + i], "o=$(pm " + (i == 0 ? "enable" : "disable") + " --user 0 " + comp + " 2>&1); echo \"$o\"; echo \"$o\" | grep -q 'new state: "
+                            + (i == 0 ? "enabled" : "disabled") + "'")))));
+        }
+        if ("1".equals(props.get("led"))) {
+            LinearLayout led = hbox();
+            String rgb = "echo $$ > " + Root.q(ledPid().getPath()) + "\nrgb() { echo $1 > " + LED + "red/brightness; echo $2 > " + LED + "green/brightness; echo $3 > " + LED + "blue/brightness; }\n";
+            led.addView(button("Battery", false, v -> led("battery", rgb + "while true; do b=$(cat /sys/class/power_supply/battery/capacity)\n"
+                    + "if [ $b -ge 50 ]; then rgb $(( (100 - b) * 255 / 50 )) 255 0; else rgb 255 $(( b * 255 / 50 )) 0; fi; sleep 10; done"), false), lpm(0, -2, 1, 3));
+            led.addView(button("Rainbow", false, v -> led("rainbow", rgb + "while true; do i=0; while [ $i -le 250 ]; do rgb $((255 - i)) $i 0; i=$((i + 10)); sleep 0.05; done\n"
+                    + "i=0; while [ $i -le 250 ]; do rgb 0 $((255 - i)) $i; i=$((i + 10)); sleep 0.05; done\ni=0; while [ $i -le 250 ]; do rgb $i 0 $((255 - i)); i=$((i + 10)); sleep 0.05; done; done"), false), lpm(0, -2, 1, 3));
+            led.addView(button("Off", false, v -> led("off", null), false), lpm(0, -2, 1, 3));
+            d.addView(row("Headset LED", led));
+        }
+        d.addView(row("Controllers", button("Controller info", false, v -> tool("controller info", "timeout 5 rstest info 2>&1 | grep 'model:'", false), false)));
+        if (!missing.isEmpty() && props.containsKey("led")) {
+            TextView no = text("Not on this Horizon OS version: " + String.join(", ", missing) + ".", 13, m3("onSurfaceVariant"));
+            no.setPadding(dp(4), dp(4), 0, dp(4));
+            d.addView(no);
+        }
+    }
+
+    static final String PSY = "/sys/class/power_supply/";
+    static File chargePid() { return new File(Paths.RUN, "charge.pid"); }
+    static String chargePower(int off) { return "for f in " + PSY + "usb/input_suspend " + PSY + "wireless/input_suspend; do [ -w $f ] && echo " + off + " > $f; done\n"; }
+
+    /** cuts charger power at `limit` % and gives it back 3 % lower. Off / reboot = normal charging */
+    static String chargeScript(int limit) {
+        String stop = Core.stopSh(chargePid(), true) + "\n" + chargePower(0);
+        if (limit == 0) return stop + "echo charging normally";
+        String loop = "echo $$ > " + Root.q(chargePid().getPath()) + "\ntrap " + Root.q(chargePower(0) + "exit") + " TERM INT\nhold=0\n"
+                + "while true; do c=$(cat " + PSY + "battery/capacity)\n[ \"$c\" -ge " + limit + " ] && hold=1; [ \"$c\" -le " + (limit - 3) + " ] && hold=0\n"
+                + "if [ $hold = 1 ]; then " + chargePower(1) + "else " + chargePower(0) + "fi\nsleep 15; : limit=" + limit + "; done";
+        return stop + "setsid sh -c " + Root.q(loop) + " < /dev/null > /dev/null 2>&1 &\necho \"stops charging at " + limit + "% until you turn it off or reboot\"";
+    }
+
+    // Quest 3 lists two gauges that disagree: the one with "soh" (state of health) is the chip on the battery itself, so it wins
+    static final String HEALTH = "b=" + PSY + "battery; for s in " + PSY + "*/soh; do [ -r $s ] && b=${s%/soh}; done\n"
+            + "h=$(cat $b/soh 2>/dev/null); f=$(cat $b/charge_full 2>/dev/null); d=$(cat $b/charge_full_design 2>/dev/null); c=$(cat $b/cycle_count 2>/dev/null)\n"
+            + "o=; [ \"${f:-0}\" -gt 0 ] && [ \"${d:-0}\" -gt 0 ] && { [ \"${h:-0}\" -gt 0 ] || h=$((f * 100 / d)); o=\", holds $((f / 1000)) of $((d / 1000)) mAh\"; }\n"
+            + "[ \"${c:-0}\" -gt 0 ] && o=\"$o, $c charge cycles\"\n[ \"${h:-0}\" -gt 0 ] && echo \"bathealth=$h%$o\"\n";
+
+    static final String[] INFO_ROWS = {"Headset", "Software", "Screen", "Memory", "Storage wear", "Controllers", "Wi-Fi", "Heat", "Starts"};
+    // prints info.<row>=<text>; a row the headset has nothing for stays away. No serial numbers or network names: people post screenshots
+    static final String INFO = "i() { [ -n \"$2\" ] && echo \"info.$1=$2\"; }\n"
+            + "i \"Headset\" \"$(getprop ro.product.model), $(getprop ro.soc.model) chip, Android $(getprop ro.build.version.release)\"\n"
+            + "v=$(dumpsys package com.oculus.vrshell 2>/dev/null | grep -m1 versionName= | sed 's/.*=//')\n"
+            + "i \"Software\" \"${v:+Quest shell $v, }security patch $(getprop ro.build.version.security_patch), kernel $(uname -r | cut -d- -f1)\"\n"
+            + "i \"Screen\" \"$(dumpsys SurfaceFlinger 2>/dev/null | awk '/refresh-rate/ {r = int($3)} END {if (r) print r \" Hz now\"}')$(wm size 2>/dev/null | sed -n 's/^Physical size: /, /p')\"\n"
+            + "i \"Memory\" \"$(awk '{m[$1] = $2} END {printf \"%.1f of %.1f GB used, %.1f GB moved to swap\", (m[\"MemTotal:\"] - m[\"MemAvailable:\"]) / 1048576, m[\"MemTotal:\"] / 1048576, (m[\"SwapTotal:\"] - m[\"SwapFree:\"]) / 1048576}' /proc/meminfo)\"\n"
+            + "u=$(ls -d /sys/devices/platform/soc/*.ufshc 2>/dev/null | head -1); w=0\n"
+            + "for f in $u/health_descriptor/life_time_estimation_[ab]; do n=$(cat $f 2>/dev/null); [ $((n)) -gt $w ] && w=$((n)); done\n"
+            + "[ $w -ge 1 ] && [ $w -le 10 ] && i \"Storage wear\" \"$((w * 10 - 10))-$((w * 10))% used up$(sed 's/^/, /' $u/string_descriptors/manufacturer_name 2>/dev/null) flash\"\n"
+            + "[ $w -eq 11 ] && i \"Storage wear\" \"past its rated life\"\n"
+            + "i \"Controllers\" \"$(dumpsys OVRRemoteService 2>/dev/null | awk -F', *' '/Paired device:/ {t = b = f = \"\"; for (k = 1; k <= NF; k++) {if ($k ~ /^Type:/) {t = $k; sub(/Type: */, \"\", t)} if ($k ~ /^Battery:/) {b = $k; sub(/Battery: */, \"\", b)} if ($k ~ /^Firmware:/) {f = $k; sub(/Firmware: */, \"\", f)}} if (t != \"\" && !(t in s)) {s[t] = 1; o = o (o == \"\" ? \"\" : \", \") t \" \" b \" (firmware \" f \")\"}} END {print o}')\"\n"
+            + "i \"Wi-Fi\" \"$(dumpsys wifi 2>/dev/null | awk '/mWifiInfo/ && /COMPLETED/ {match($0, /Wi-Fi standard: [^,]*/); s = substr($0, RSTART + 16, RLENGTH - 16); match($0, /RSSI: [^,]*/); r = substr($0, RSTART + 6, RLENGTH - 6); match($0, /Link speed: [^,]*/); l = substr($0, RSTART + 12, RLENGTH - 12); match($0, /Frequency: [0-9]*/); f = substr($0, RSTART + 11, RLENGTH - 11) + 0; sub(/Mbps/, \" Mbps\", l); if (!d++) print \"Wi-Fi \" s \", \" (f > 5900 ? \"6\" : f > 4000 ? \"5\" : \"2.4\") \" GHz, \" l \", signal \" r \" dBm\"}')\"\n"
+            + "i \"Heat\" \"$(dumpsys thermalservice 2>/dev/null | awk -F'[=,]' '/^Thermal Status:/ {split($0, a, \": \"); split(\"not slowed down,a little warm,getting slowed down,slowed down a lot,very hot,about to shut down,shutting down\", n, \",\"); s = n[a[2] + 1]} /mName=(usb-conn|surf-virt-usr|soc-usr),/ {t[$6] = int($2)} END {if (s != \"\") {o = s; if (t[\"soc-usr\"]) o = o \", board \" t[\"soc-usr\"] \"°C\"; if (t[\"surf-virt-usr\"]) o = o \", outside \" t[\"surf-virt-usr\"] \"°C\"; if (t[\"usb-conn\"]) o = o \", charging port \" t[\"usb-conn\"] \"°C\"; print o}}')\"\n"
+            + "r=$(getprop ro.boot.bootreason); c=$(settings get global boot_count 2>/dev/null)\n"
+            + "i \"Starts\" \"${c:+$c so far, }last one after: $(echo \"${r:-unknown}\" | sed \"s/,/, /g\")\"\n";
+
+    // hottest sensor of each kind; names differ a bit between Quest models, so anything missing is just left out
+    static final String LIVE = "cd /sys/class/thermal; grep . thermal_zone*/type thermal_zone*/temp 2>/dev/null | awk -F'[/:]' '$2 == \"type\" {n[$1] = $3} "
+            + "$2 == \"temp\" {k = n[$1] ~ /^cpu.*[0-9]$/ ? \"CPU\" : n[$1] ~ /^gpuss.*[0-9]$/ ? \"GPU\" : \"\"; if (k != \"\" && $3 + 0 > m[k]) m[k] = $3 + 0} "
+            + "END {if (m[\"CPU\"]) print \"CPU \" int(m[\"CPU\"] / 1000) \"°C\"; if (m[\"GPU\"]) print \"GPU \" int(m[\"GPU\"] / 1000) \"°C\"}'\n"
+            + "t=$(cat " + PSY + "battery/temp) && echo \"Battery $((t / 10))°C\"\n"
+            + "b=" + PSY + "battery; w=$(( $(cat $b/voltage_now) / 1000 * ($(cat $b/current_now) / 1000) / 100000 )); w=${w#-}\n"      // tenths of a watt
+            + "[ \"${w:-0}\" -gt 0 ] && echo \"$(cat $b/status) at $((w / 10)).$((w % 10)) W\"\n"
+            + "g=/sys/class/kgsl/kgsl-3d0; [ -r $g/gpuclk ] && echo \"GPU load $(cat $g/gpu_busy_percentage) at $(( $(cat $g/gpuclk) / 1000000 )) MHz\"\n"
+            + "echo \"CPU $(cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq | sort -n | tail -1 | sed 's/...$//') MHz\"\n"
+            + "for f in /sys/class/hwmon/*/rpm; do [ -r $f ] && echo \"Fan $(cat $f) rpm\"; done\n"
+            + "awk '/MemAvailable/ {print \"Free memory \" int($2 / 1024) \" MB\"}' /proc/meminfo";
+
+    /** refreshes every 3 s, only while it's on screen */
+    View liveStats() {
+        TextView v = text("reading...", 13, m3("onSurfaceVariant"));
+        v.setPadding(dp(4), 0, 0, dp(4));
+        Runnable[] tick = new Runnable[1];
+        tick[0] = () -> {
+            if (!v.isAttachedToWindow() || toolsExec.isShutdown()) return;
+            if (!v.isShown() || !hasWindowFocus()) { v.postDelayed(tick[0], 3000); return; }
+            toolsExec.execute(() -> {
+                String s = Root.sh(LIVE).out.replace("\n", ", ");
+                ui.post(() -> { if (!s.isEmpty()) v.setText(s); v.postDelayed(tick[0], 3000); });
+            });
+        };
+        v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View x) { x.removeCallbacks(tick[0]); x.post(tick[0]); }
+            @Override public void onViewDetachedFromWindow(View x) { x.removeCallbacks(tick[0]); }
+        });
+        return v;
+    }
+
+    /** loop = a script that keeps writing the LED until it's stopped, null = just turn it off */
+    void led(String what, String loop) {
+        String s = Core.stopSh(ledPid(), true) + "\nfor c in red green blue; do echo 0 > " + LED + "$c/brightness; done\n";
+        tool("LED " + what, s + (loop == null ? "echo off" : "setsid sh -c " + Root.q(loop) + " < /dev/null > /dev/null 2>&1 &\necho on until you press Off or reboot"), false);
+    }
+
+    static final String SP = "dev.shellplus", UXP = "com.lumi.uxpatcher", SP_DIR = "/data/local/tmp/shellplus",
+            UXP_URL = "https://github.com/Lumince/Quest-UX-Patcher/releases/latest/download/UXPatcher.apk",
+            DOCK = "com.lumi.dockeditor", DOCK_URL = "https://github.com/Lumince/DockEditor/releases/latest/download/Dock.Editor.apk";
+    static final String INST = "inst() { cp \"$1\" /data/local/tmp/vrf_inst.apk && chmod 644 /data/local/tmp/vrf_inst.apk || return 1\n"
+            + "o=$(pm install -r $2 /data/local/tmp/vrf_inst.apk 2>&1); r=$?; rm -f /data/local/tmp/vrf_inst.apk \"$1\"\n"
+            + "case \"$o\" in *VERSION_DOWNGRADE*) echo 'a newer version is already installed, kept it'; return 0;; esac; echo \"$o\"; return $r; }\n";
+
+    String installedVer(String pkg) {
+        try { return getPackageManager().getPackageInfo(pkg, 0).versionName; } catch (PackageManager.NameNotFoundException e) { return null; }
+    }
+
+    void shellPlusSection(LinearLayout d) {
+        d.addView(section("Shell+ (Quest shell mods)"));
+        String sp = installedVer(SP), ux = installedVer(UXP);
+        TextView t = text("Themes the Quest keyboard, dock and Library. UX Patcher (by Lumi) adds dock order, more pins and black backgrounds, and Shell+ runs it without Zygisk or Vector.\n"
+                + "Shell+: " + (sp == null ? "not installed" : sp + ("1".equals(props.get("sp")) ? ", running" : ", not running: open it and allow root")) + "  \u00b7  UX Patcher: " + (ux == null ? "not installed" : ux)
+                + (ux != null && "1".equals(props.get("vector")) ? "\nVector / LSPosed is on: turn UX Patcher off in there, or it loads twice." : ""), 13, m3("onSurfaceVariant"));
+        t.setPadding(dp(4), 0, 0, dp(4));
+        d.addView(t);
+        LinearLayout in = hbox();
+        in.addView(button("Install both", sp == null, v -> askShellPlus(true), false), lpm(0, -2, 1, 3));
+        in.addView(button("Shell+ only", false, v -> askShellPlus(false), false), lpm(0, -2, 1, 3));
+        d.addView(row(sp == null ? "Set up" : "Update / set up again", in));
+        String de = installedVer(DOCK);
+        LinearLayout dk = hbox();
+        dk.addView(button(de == null ? "Install" : "Update", false, v -> askDockEditor(), false), lpm(0, -2, 1, 3));
+        if (de != null) dk.addView(button("Open", false, v -> openPkg(DOCK), false), lpm(0, -2, 1, 3));
+        d.addView(row("Dock Editor" + (de == null ? "" : " " + de), dk));
+        if (sp == null) return;
+        LinearLayout op = hbox();
+        op.addView(button("Shell+", false, v -> openPkg(SP), false), lpm(0, -2, 1, 3));
+        if (ux != null) op.addView(button("UX Patcher", false, v -> openPkg(UXP), false), lpm(0, -2, 1, 3));
+        op.addView(dangerButton("Remove Shell+", v -> confirm("Remove Shell+?", "Uninstalls it and restarts the Quest shell, so the menus go away for a few seconds. UX Patcher stays installed.", "Remove",
+                () -> tool("remove Shell+", "[ -f " + SP_DIR + "/watch.sh ] && sh " + SP_DIR + "/watch.sh stop\nrm -rf /data/adb/service.d/shellplus.sh " + SP_DIR
+                        + "\npm uninstall " + SP + " || exit 1\nam force-stop com.oculus.systemux\n" + SHELL_RESTART))), lpm(0, -2, 1, 3));
+        d.addView(row("Open", op));
+    }
+
+    void openPkg(String pkg) {
+        Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (i != null) startActivity(i); else log("can't open " + pkg);
+    }
+
+    void askShellPlus(boolean ux) {
+        if (android.os.Build.VERSION.SDK_INT < 31) { log("Shell+ needs Android 12 or newer, this headset is too old"); sfx.play("error"); return; }
+        confirm("Set up Shell+" + (ux ? " + UX Patcher" : "") + "?", "It changes the Quest's own shell. That's new and can crash it: if the menus act up, come back here and press Remove Shell+.\n\n"
+                + "Shell+ opens when it's done and needs root. Magisk asks by itself. In KernelSU / SukiSU open the manager, allow Shell+ under Superuser, then open Shell+ again."
+                + (ux ? "\n\nUX Patcher is downloaded from Lumi's GitHub." : ""), "Set up", () -> installShellPlus(ux));
+    }
+
+    void askDockEditor() {
+        if (android.os.Build.VERSION.SDK_INT < 32) { log("Dock Editor needs Android 12L or newer, this headset is too old"); sfx.play("error"); return; }
+        confirm("Install Dock Editor?", "Lets you pick which apps are pinned to the Quest dock. Doesn't need Shell+ or Vector.\n\n"
+                + "Downloaded from Lumi's GitHub. It opens when it's done and needs root. In KernelSU / SukiSU open the manager, allow Dock Editor under Superuser, then open it again.", "Install", () -> {
+            log("getting Dock Editor ready");
+            toolsExec.execute(() -> {
+                try {
+                    File f = fetchApk(DOCK_URL, DOCK, "Dock Editor");
+                    ui.post(() -> tool("install Dock Editor", INST + "inst " + Root.q(f.getPath()) + " || exit 1\nam start -n " + DOCK + "/.MainActivity"));
+                } catch (Exception e) { log("Dock Editor install failed: " + e.getMessage()); ui.post(() -> sfx.play("error")); }
+            });
+        });
+    }
+
+    /** downloads an apk and makes sure it's the app we asked for */
+    File fetchApk(String url, String pkg, String name) throws Exception {
+        File f = new File(getExternalFilesDir("update"), pkg + ".apk");
+        Updater.download(url, f, 0, this::log);
+        android.content.pm.PackageInfo pi = getPackageManager().getPackageArchiveInfo(f.getPath(), 0);
+        if (pi == null || !pkg.equals(pi.packageName)) { f.delete(); throw new Exception("the download isn't " + name); }
+        return f;
+    }
+
+    void installShellPlus(boolean ux) {
+        log("getting Shell+ ready");
+        toolsExec.execute(() -> {
+            StringBuilder s = new StringBuilder(INST + "bad=0\n");
+            try {
+                File dir = getExternalFilesDir("update"), a = new File(dir, "shellplus.apk");
+                Files.copyAsset(this, "shellplus.apk", a);
+                // shell processes read Shell+'s settings from its provider, which they can only see with --force-queryable
+                s.append("echo Shell+:\ninst ").append(Root.q(a.getPath())).append(" --force-queryable || exit 1\n");
+                if (ux) try {
+                    File u = fetchApk(UXP_URL, UXP, "UX Patcher");
+                    s.append("echo UX Patcher:\ninst ").append(Root.q(u.getPath())).append(" || bad=1\n");
+                } catch (Exception e) { s.append("echo ").append(Root.q("UX Patcher: " + e.getMessage() + ". Shell+ still works, try again later")).append("\nbad=1\n"); }
+            } catch (Exception e) { log("Shell+ setup failed: " + e); ui.post(() -> sfx.play("error")); return; }
+            s.append("am start -n " + SP + "/.SettingsActivity || exit 1\nexit $bad");
+            ui.post(() -> tool("set up Shell+", s.toString()));
+        });
+    }
+
     void loadTools() {
         toolsExec.execute(() -> {
             Map<String, String> m = new java.util.HashMap<>();
@@ -4128,8 +4477,26 @@ public class MainActivity extends Activity {
             q.append("echo \"adbport=$(getprop service.adb.tcp.port)\"\n");
             q.append("echo \"ip=$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1)\"\n");
             q.append("echo \"selinux=$(getenforce)\"\n");
+            q.append(HEALTH).append(INFO).append(QuestTools.state());
+            q.append("p=$(cat " + SP_DIR + "/watch.pid 2>/dev/null); [ -n \"$p\" ] && tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '" + SP_DIR + "/watch.sh run' && echo sp=1\n");
+            q.append("for m in /data/adb/modules/*; do case \"$m\" in *[Vv]ector*|*[Ll][Ss][Pp]osed*) [ -e $m/disable ] || echo vector=1;; esac; done\n");
+            q.append("oculuspreferences --getc");
+            for (String[] t : TWEAKS) q.append(' ').append(t[0]);
+            q.append(" debug_enable_boot_configuration_overrides");
+            q.append(" 2>/dev/null | sed -n 's/^\\[\\([^ ]*\\) : \\(.*\\)\\] retrieved.*/pref.\\1=\\2/p'\n");
+            for (String[] p : PARTS) q.append("x=$(dumpsys package ").append(p[0]).append("); for c in ").append(p[1].replace('|', ' ')).append("; do case \"$x\" in *\"/$c\"*) ")
+                    .append("echo \"$x\" | sed -n '/disabledComponents:/,/enabledComponents:/p' | grep -q \"$c\" && s=off || s=on; echo \"part.").append(p[0]).append("=$c $s\"; break;; esac; done\n");
+            q.append("[ -w ").append(PSY).append("usb/input_suspend ] && { ").append(Root.aliveTest(chargePid()))
+                    .append(" && echo \"charge=$(tr '\\0' ' ' < /proc/$p/cmdline | grep -o ': limit=[0-9]*' | cut -d= -f2)\" || echo charge=0; }\n");
+            q.append("[ -w ").append(LED).append("red/brightness ] && echo led=1 || echo led=0\n");
             Root.Result r = Root.sh(q.toString());
             for (String l : r.out.split("\n")) { int i = l.indexOf('='); if (i > 0) m.put(l.substring(0, i).trim(), l.substring(i + 1).trim()); }
+            m.put("bootconfig", Root.sh("cat " + BOOT_CONFIG + " 2>/dev/null").out.trim());
+            // the pref always says true on newer OS versions; what the file says is what the shell really used
+            if (m.containsKey("pref.navigator_enabled") && "true".equals(m.get("pref.debug_enable_boot_configuration_overrides"))) try {
+                JSONObject sys = new JSONObject(m.get("bootconfig")).optJSONObject("systemConfiguration");
+                if (sys != null && sys.has("navigatorEnabled")) m.put("pref.navigator_enabled", "" + sys.getBoolean("navigatorEnabled"));
+            } catch (org.json.JSONException ignored) { }   // no file: the pref is right
             String port = m.getOrDefault("adbport", ""), ip = m.getOrDefault("ip", "");
             String ai = port.isEmpty() || port.equals("-1") || port.equals("0") ? "off" : "on, " + (ip.isEmpty() ? "no wifi ip" : ip) + ":" + port;
             Root.Result du = Root.sh("cd " + Root.q(Paths.ROOT.getPath()) + " && du -sh .sound_cache logs agents bridges plugins sounds captures backups apks 2>/dev/null"
@@ -4509,6 +4876,14 @@ public class MainActivity extends Activity {
         }
         if (props == null) { loadTools(); props = new java.util.HashMap<>(); }
 
+        d.addView(section("Live stats"));
+        d.addView(liveStats());
+        d.addView(section("Headset info"));
+        for (String k : INFO_ROWS) {
+            String v = props.get("info." + k);
+            if (v != null) d.addView(row(k, text(v, 13, m3("onSurfaceVariant"))));
+        }
+        d.addView(button("Refresh info", false, v -> loadTools(), false));
         d.addView(section("Performance"));
         TextView ph = text("System properties the VR runtime reads when an app starts: relaunch the game after changing them. They reset on reboot.", 13, m3("onSurfaceVariant"));
         ph.setPadding(dp(4), 0, 0, dp(4));
@@ -4530,8 +4905,22 @@ public class MainActivity extends Activity {
         d.addView(rh);
         for (String[] p : CAPTURE) d.addView(propRow(p));
 
+        tweaksSection(d);
+
+        shellPlusSection(d);
+
+        new QuestTools(this).build(d);
+
         d.addView(section("Device"));
         if (!batteryInfo.isEmpty()) d.addView(row("Battery", text(batteryInfo, 13, m3("onSurfaceVariant"))));
+        String bh = props.get("bathealth");
+        if (bh != null) d.addView(row("Battery health", text(bh, 13, m3("onSurfaceVariant"))));
+        String lim = props.get("charge");
+        if (lim != null) {
+            int[] lims = {0, 70, 80, 90};
+            int at = Math.max(0, java.util.Arrays.asList("0", "70", "80", "90").indexOf(lim));
+            d.addView(row("Charge limit", combo(new String[]{"Off", "70%", "80%", "90%"}, at, i -> tool("charge limit " + lims[i], chargeScript(lims[i])))));
+        }
         LinearLayout adb = hbox();
         adb.addView(button("Enable :5555", true, v -> tool("wifi adb on", "setprop service.adb.tcp.port 5555\nstop adbd\nstart adbd"), false), lpm(0, -2, 1, 3));
         adb.addView(button("Disable", false, v -> tool("wifi adb off", "setprop service.adb.tcp.port -1\nstop adbd\nstart adbd"), false), lpm(0, -2, 1, 3));
@@ -4555,8 +4944,8 @@ public class MainActivity extends Activity {
         LinearLayout upd = hbox();
         upd.addView(button("Block", !updatesBlocked, v -> confirm("Block system updates?",
                 "Disables com.oculus.updater so the headset stays on this OS (keeps root working). Allow again before you want an update.",
-                "Block", () -> tool("block updates", "pm disable com.oculus.updater 2>&1")), false), lpm(0, -2, 1, 3));
-        upd.addView(button("Allow", false, v -> tool("allow updates", "pm enable com.oculus.updater 2>&1"), false), lpm(0, -2, 1, 3));
+                "Block", () -> tool("block updates", "stop update_engine\npm disable com.oculus.updater 2>&1")), false), lpm(0, -2, 1, 3));
+        upd.addView(button("Allow", false, v -> tool("allow updates", "start update_engine\npm enable com.oculus.updater 2>&1"), false), lpm(0, -2, 1, 3));
         d.addView(row("System updates (" + (updatesBlocked ? "blocked" : "allowed") + ")", upd));
         d.addView(row("Background apps", button("Kill background apps", false, v -> tool("kill background apps",
                 "before=$(grep MemAvailable /proc/meminfo)\nam kill-all\nsleep 1\necho \"$before\"\necho \"after: $(grep MemAvailable /proc/meminfo)\""), false)));
@@ -4565,6 +4954,12 @@ public class MainActivity extends Activity {
             rb.addView(dangerButton(r[0], v -> confirm(r[0] + "?", "The headset restarts" + (r[1].isEmpty() ? "." : " into " + r[1] + ". Hold power to get out if it sticks."), r[0],
                     () -> tool("reboot " + r[1], "svc power reboot " + r[1] + " 2>/dev/null || reboot " + r[1], false))), lpm(0, -2, 1, 3));
         d.addView(row("Restart", rb));
+        LinearLayout sr = hbox();
+        sr.addView(dangerButton("Quest menus", v -> confirm("Restart the Quest menus?", "Restarts the shell and system UI, for when the dock or a panel is stuck.", "Restart",
+                () -> tool("restart quest menus", "am force-stop com.oculus.systemux\n" + SHELL_RESTART))), lpm(0, -2, 1, 3));
+        sr.addView(dangerButton("Soft reboot", v -> confirm("Soft reboot?", "Restarts Android without a full reboot and closes everything. Try it when games keep getting sent back to home. Root normally stays.", "Restart",
+                () -> tool("soft reboot", "setprop ctl.restart zygote", false))), lpm(0, -2, 1, 3));
+        d.addView(row("Restart only", sr));
 
         if (sel != null) {
             String pkg = sel.ai.packageName;

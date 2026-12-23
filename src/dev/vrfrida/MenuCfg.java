@@ -38,10 +38,7 @@ final class MenuCfg {
         f.add(new Field(W, "rounding", "Rounding", Kind.INT, 0, 14, 0, null, false));
         f.add(new Field(W, "layout", "Layout", Kind.CHOICE, 0, 0, 0, null, false).opts("Rows", "Compact"));
         f.add(new Field(W, "verticalTabs", "Vertical Tabs", Kind.BOOL, 0, 0, 0, "tab buttons in a side rail", false));
-        f.add(new Field(L, "m3.ui", "UI Style", Kind.CHOICE, 0, 0, 0, null, false).opts("Classic", "vrfrida App", "Material 3"));
-        f.add(new Field(L, "m3.btn", "Button Style (M3)", Kind.CHOICE, 0, 0, 0, null, false).opts("Filled", "Tonal", "Outlined", "Text"));
-        f.add(new Field(L, "m3.tabs", "Tab Style (M3)", Kind.CHOICE, 0, 0, 0, null, false).opts("Pills", "Underline"));
-        f.add(new Field(L, "m3.icons", "Switch Icons (M3)", Kind.BOOL, 0, 0, 0, "check / cross inside the switch thumbs", false));
+        f.add(new Field(L, "m3.ui", "UI Style", Kind.CHOICE, 0, 0, 0, null, false).opts("Classic", "Material 3", "Liquid Glass"));
         f.add(new Field(L, "m3.winRound", "Window Corners (0 = auto)", Kind.INT, 0, 40, 0, null, false));
         f.add(new Field(L, "fontSize", "Text Size", Kind.INT, 12, 20, 0, null, false));
         f.add(new Field(L, "density", "Density", Kind.CHOICE, 0, 0, 0, null, false).opts("Compact", "Normal", "Comfy"));
@@ -182,15 +179,14 @@ final class MenuCfg {
             case "pauseMove": case "click": case "autoSave": case "remember": return true;
             case "clickVol": return 0.6;
             case "m3.ui": return "material3".equals(d.optString("UI_STYLE", "classic")) ? 1 : 0;
-            case "m3.btn": return 1;
-            case "m3.tabs": case "m3.winRound": return 0;
+            case "m3.winRound": return 0;
             case "design.glow": case "design.glass": return false;
             case "fontSize": return 15;
             case "density": case "anim": case "design.motion": return 1;
             case "animSpeed": return 1.0;
             case "haptics.str": return 0.6;
             case "haptics.hover": return false;
-            case "m3.icons": case "design.shadow": case "design.popShadow": case "design.pulse": case "design.ripple": case "design.tabAnim":
+            case "design.shadow": case "design.popShadow": case "design.pulse": case "design.ripple": case "design.tabAnim":
             case "showVersion": case "hoverSnd": case "noteSnd": case "haptics.on": return true;
         }
         return null;

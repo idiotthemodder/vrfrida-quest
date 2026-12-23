@@ -136,7 +136,7 @@ final class ApkPatch {
 
     /**
      * copy `src` to `dst` (unsigned): old signature dropped, `edits` change existing entries (by name), `add` entries
-     * are added (or replace ones with the same name). New entries are stored if `storeNew`, else deflated.
+     * are added (or replace ones with the same name; null = the entry is dropped). New entries are stored if `storeNew`, else deflated.
      */
     static void rewrite(File src, File dst, Map<String, Edit> edits, Map<String, byte[]> add, boolean storeNew) throws Exception {
         List<Entry> written = new ArrayList<>();
@@ -164,7 +164,7 @@ final class ApkPatch {
                 }
                 written.add(n);
             }
-            for (Map.Entry<String, byte[]> a : add.entrySet()) written.add(writeNew(o, a.getKey(), a.getValue(), storeNew, null));
+            for (Map.Entry<String, byte[]> a : add.entrySet()) if (a.getValue() != null) written.add(writeNew(o, a.getKey(), a.getValue(), storeNew, null));
             long cdStart = o.pos;
             for (Entry e : written) {
                 byte[] name = e.name.getBytes(StandardCharsets.UTF_8);

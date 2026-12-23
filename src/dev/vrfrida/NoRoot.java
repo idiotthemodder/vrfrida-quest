@@ -45,6 +45,8 @@ import java.util.zip.ZipFile;
 final class NoRoot {
     static final String ABI_DIR = "lib/arm64-v8a/";
     static final String GADGET = "libfrida-gadget.so";
+    static final String LIBS_LOADER = "libvrfrida-libs.so";   // native/libs_loader.c, only in games patched with mod libs
+    static final String LIBS_MARK = "VRFRIDA-LIBS:";
     static final String LIBMAIN = ABI_DIR + "libmain.so";
     static final String ACTION_RESULT = "dev.vrfrida.INSTALL_RESULT";
     static final int REQ_UNINSTALL = 4711;
@@ -67,6 +69,35 @@ final class NoRoot {
         }
         return false;
     }
+
+    /** mod libs patched into this game (names from the loader inside its apk), null = no lib loader in it */
+    static List<String> patchedLibs(ApplicationInfo ai) {
+        for (String apk : Bridge.apks(ai)) {
+            try (ZipFile z = new ZipFile(apk)) {
+                ZipEntry e = z.getEntry(ABI_DIR + LIBS_LOADER);
+                if (e == null) continue;
+                String s;
+                try (InputStream in = z.getInputStream(e)) { s = new String(in.readAllBytes(), StandardCharsets.ISO_8859_1); }
+                int at = s.indexOf(LIBS_MARK) + LIBS_MARK.length();
+                List<String> out = new ArrayList<>();
+                for (String n : s.substring(at, s.indexOf('\0', at)).split("\n")) if (!n.isEmpty() && !n.equals(GADGET)) out.add(n);
+                return out;
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    /** the lib loader with the names it should load written into it */
+    static byte[] libsLoader(byte[] so, List<String> names) throws Exception {
+        int at = new String(so, StandardCharsets.ISO_8859_1).indexOf(LIBS_MARK);
+        byte[] n = (String.join("\n", names) + "\n").getBytes(StandardCharsets.ISO_8859_1);
+        if (at < 0) throw new Exception("the lib loader in this app is broken, rebuild the apk");
+        if (n.length > 8000) throw new Exception("too many libs");
+        System.arraycopy(n, 0, so, at + LIBS_MARK.length(), n.length);
+        return so;
+    }
+
+    static File libsLog(String pkg) { return new File("/storage/emulated/0/Android/obb/" + pkg + "/vrfrida-libs.log"); }
 
     static final String VERSION_LIB = ABI_DIR + "libvrfrida-version.so";
 
@@ -227,7 +258,7 @@ final class NoRoot {
     /** rewrite /sdcard/vrfrida/agents/<pkg>.gadget.js without repatching (used only if the game can read /sdcard) */
     void updateAgent(Core core, ApplicationInfo ai, Settings cfg) throws Exception {
         if (!isPatched(ai))
-            throw new Exception("this game isn't patched yet (Patch + install never finished, check the log above for why). Update mods only works on a patched game: press Patch + install first");
+            throw new Exception("the menu isn't patched into this game (Patch + install never finished, check the log above for why). Update mods only works on a patched game: press Patch + install first");
         buildAgent(core, ai, cfg);
         String pkg = ai.packageName;
         if (obbAgentFile(pkg).isFile())
@@ -237,8 +268,8 @@ final class NoRoot {
     }
 
     // ---------------------------------------------------------------- patch
-    /** patches + signs every apk of the game into outDir(pkg). returns the signed apks (base first) */
-    List<File> patch(Core core, ApplicationInfo ai, Settings cfg) throws Exception {
+    /** patches + signs every apk of the game into outDir(pkg). menu: Frida Gadget + the menu, libs: mod libs. returns the signed apks (base first) */
+    List<File> patch(Core core, ApplicationInfo ai, Settings cfg, boolean menu, List<File> libs) throws Exception {
         String pkg = ai.packageName;
         if (Core.SYSTEM.matcher(pkg).find()) throw new Exception(pkg + " looks like a system / Meta package, refusing to patch it");
         File gadget = new File(act.getApplicationInfo().nativeLibraryDir, GADGET);
@@ -264,12 +295,27 @@ final class NoRoot {
             throw new Exception(String.format("not enough free space: need about %.1f GB, have %.1f GB", (total * 2) / 1e9, free / 1e9));
         if (stored) log.log("warning: this game keeps its native libs uncompressed (extractNativeLibs=false). Gadget may not find its config; if the menu never shows, tell the vrfrida dev");
 
-        String agent = buildAgent(core, ai, cfg);
-        Map<String, byte[]> add = new LinkedHashMap<>();
-        add.put(ABI_DIR + GADGET, Files.read(gadget));
-        add.put(ABI_DIR + "libfrida-gadget.config.so", gadgetConfig(cfg.v8));
-        add.put(ABI_DIR + "libvrfrida-loader.js.so", loader(pkg, cfg.delay).getBytes(StandardCharsets.UTF_8));
-        add.put(ABI_DIR + "libvrfrida-agent.js.so", agent.getBytes(StandardCharsets.UTF_8));
+        Map<String, byte[]> add = new LinkedHashMap<>();   // null = taken out (left from an earlier patch)
+        add.put(ABI_DIR + GADGET, menu ? Files.read(gadget) : null);
+        add.put(ABI_DIR + "libfrida-gadget.config.so", menu ? gadgetConfig(cfg.v8) : null);
+        add.put(ABI_DIR + "libvrfrida-loader.js.so", menu ? loader(pkg, cfg.delay).getBytes(StandardCharsets.UTF_8) : null);
+        add.put(ABI_DIR + "libvrfrida-agent.js.so", menu ? buildAgent(core, ai, cfg).getBytes(StandardCharsets.UTF_8) : null);
+        List<String> old = patchedLibs(ai), names = new ArrayList<>();
+        if (old != null) for (String n : old) add.put(ABI_DIR + n, null);
+        for (File l : libs) {
+            String n = l.getName().startsWith("lib") ? l.getName() : "lib" + l.getName();   // Android only unpacks lib*.so
+            if (add.get(ABI_DIR + n) != null) throw new Exception("two libs are called " + n + ", rename one");
+            if (!add.containsKey(ABI_DIR + n)) for (String s : srcs) try (ZipFile z = new ZipFile(s)) {
+                if (z.getEntry(ABI_DIR + n) != null) throw new Exception("the game has its own " + n + ", rename yours so it doesn't replace it");
+            }
+            add.put(ABI_DIR + n, Files.read(l));
+            names.add(n);
+        }
+        if (!names.isEmpty()) log.log("adding " + String.join(", ", names));
+        boolean withLibs = !names.isEmpty();
+        if (menu) names.add(GADGET);
+        add.put(ABI_DIR + LIBS_LOADER, withLibs ? libsLoader(Files.read(new File(act.getApplicationInfo().nativeLibraryDir, LIBS_LOADER)), names) : null);
+        String first = withLibs ? LIBS_LOADER : GADGET;
         // which vrfrida made this patch: the games list says "repatch needed" once the app is newer
         add.put(VERSION_LIB, (appVersion(act) + "\n").getBytes(StandardCharsets.UTF_8));
 
@@ -283,13 +329,13 @@ final class NoRoot {
             Map<String, ApkPatch.Edit> edits = ApkPatch.edits();
             boolean isMain = s.equals(mainApk);
             if (isMain) {
-                edits.put(LIBMAIN, old -> {
-                    byte[] p = ElfPatch.addNeeded(old, GADGET);
-                    log.log(p == null ? "libmain.so already loads Frida Gadget" : "libmain.so now loads Frida Gadget");
-                    return p == null ? old : p;
+                edits.put(LIBMAIN, so -> {
+                    byte[] p = ElfPatch.need(so, first, withLibs ? GADGET : LIBS_LOADER);
+                    log.log(p == null ? "libmain.so already loads " + first : "libmain.so now loads " + first);
+                    return p == null ? so : p;
                 });
             }
-            log.log(String.format("rewriting %s (%.0f MB)%s", src.getName(), src.length() / 1e6, isMain ? " + Frida Gadget" : ""));
+            log.log(String.format("rewriting %s (%.0f MB)%s", src.getName(), src.length() / 1e6, isMain ? (menu ? " + Frida Gadget" : "") + (withLibs ? " + libs" : "") : ""));
             ApkPatch.rewrite(src, unsigned, edits, isMain ? add : new LinkedHashMap<>(), stored);
             log.log("signing " + name);
             ApkPatch.sign(act, unsigned, signed);

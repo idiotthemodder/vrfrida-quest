@@ -568,6 +568,11 @@ final class Core {
         try { Files.write(libsLoaderJs(), LOADER_JS.getBytes(StandardCharsets.UTF_8)); }
         catch (Exception e) { log.log("couldn't write " + libsLoaderJs() + ": " + e); return; }
         String inj = Root.q(injector());
+        // games with libs patched in load them by themselves: never twice
+        StringBuilder skip = new StringBuilder(" ");
+        for (File d : Paths.LIBS.listFiles(File::isDirectory)) try {
+            if (NoRoot.patchedLibs(ctx.getPackageManager().getApplicationInfo(d.getName(), 0)) != null) skip.append(d.getName()).append(' ');
+        } catch (Exception ignored) {}   // not installed
         String script =
                 "LOG=" + Root.q(libsLog().getPath()) + "\n" +
                 "T=" + LIB_TMP + "\n" +
@@ -578,6 +583,7 @@ final class Core {
                 "  for d in " + Paths.LIBS.getPath() + "/*; do\n" +
                 "    [ -d \"$d\" ] || continue\n" +
                 "    pkg=${d##*/}\n" +
+                "    case " + Root.q(skip.toString()) + " in *\" $pkg \"*) continue;; esac\n" +
                 "    ls \"$d\"/*.so >/dev/null 2>&1 || continue\n" +
                 "    pid=$(pidof \"$pkg\" 2>/dev/null | cut -d' ' -f1)\n" +
                 "    if [ -z \"$pid\" ]; then rm -f \"$T/$pkg.last\"; continue; fi\n" +

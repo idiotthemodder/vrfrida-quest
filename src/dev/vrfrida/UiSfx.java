@@ -44,7 +44,8 @@ final class UiSfx {
         this.pack = pack;
         if (pool == null) {
             pool = new SoundPool.Builder().setMaxStreams(8).setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
+                    .setUsage(AudioAttributes.USAGE_GAME)   // media volume: the system one can be muted with no slider for it on Quest
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
             pool.setOnLoadCompleteListener((sp, id, status) -> {
                 synchronized (UiSfx.this) {
                     if (status != 0) return;
@@ -65,7 +66,7 @@ final class UiSfx {
             try {
                 if (!f.isFile()) writeWav(f, render(pack, n));
                 ids.put(n, pool.load(f.getPath(), 1));
-            } catch (Exception ignored) {}
+            } catch (Exception e) { this.pack = ""; }   // the next configure() tries again
         }
     }
 

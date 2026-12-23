@@ -32,7 +32,7 @@ A 2D Quest app that does what `vrfrida.py` does, but on the headset with no PC:
 pick a game → it builds the bridge, pushes plugins / sounds / patterns into the game,
 launches it, waits N seconds after the game process appears, then injects bridge + menu with `frida-inject` (as root).
 
-**With root** (Magisk, accept the su prompt on first open; SELinux permissive helps) you get everything.
+**With root** (Magisk, accept the su prompt on first open; SELinux can stay enforcing: vrfrida adds the rules frida-inject needs each time it opens) you get everything.
 **Without root** the app switches to no-root mode: games are still found automatically, and **Patch + install** puts
 Frida Gadget into the game itself (see [below](#no-root-mode-frida-gadget)).
 
@@ -204,6 +204,7 @@ Everything is saved in the `applook` pref and has a default, so old installs jus
 - **Hide Quest pointer** (root): hides the system's own cursor over vrfrida's panel, so you only see the custom one.
   `shellagent/vrshell_cursor.js` is injected into `vrshell` and sets the cursor scale to 0 on vrfrida's panel only. A
   root watcher re-injects it after a shell restart. It is tied to vrshell internals, so a new Horizon OS build may break it.
+- **Setup**: the first launch setup (root, file access, look, first game) again.
 - **Boot screen**: orbit, glitch, pulse or off. Tap to skip.
 - **Style codes**: **Copy style code** / **Paste style code** shares a whole look as a `vrstyle:` string.
 
@@ -211,6 +212,14 @@ Everything is saved in the `applook` pref and has a default, so old installs jus
 - **VR runtime**: refresh rate, CPU / GPU level, render resolution, fixed foveation. These apply to apps started
   afterwards and reset on reboot.
 - **Device**: Wi-Fi ADB on `:5555`, proximity sensor off, SELinux toggle, screenshot to `/sdcard/vrfrida/captures/`.
+- **Quest tweaks**: from [FreeXR's safe-root-things](https://github.com/FreeXR/safe-root-things): Dock / Navigator switch, navigator fog,
+  panel resizing, unlimited panels, bar under apps, report button, LED and more. Only the ones your Horizon OS version has show up.
+- **Headset info**: software, screen, memory, storage wear, controller batteries, Wi-Fi, heat, starts.
+- **Live stats** (temperatures, charging watts, clocks, GPU load, fan), **battery health** (capacity left, charge cycles), **charge limit** (70 / 80 / 90%), restart only the Quest menus, soft reboot.
+- **Controllers**: pair, unpair, reconnect. **Network and privacy**: internet kill switch (home network keeps working), block Meta servers, stop telemetry, always allow USB file transfer.
+- **System**: minimum fan speed, lock the boot partitions against writes, dogfood hub.
+- **Root modules**: turn on / off, remove, install a `.zip`. **Apps**: install an APK, open, disable, uninstall.
+- **Shell+**: installs Shell+ (bundled, from `../shellplus`) and [UX Patcher](https://github.com/Lumince/Quest-UX-Patcher) (downloaded), opens Shell+, or removes it again. Also installs [Dock Editor](https://github.com/Lumince/DockEditor) (downloaded): pick the dock's pinned apps, root only, works without Shell+.
 - **Selected game**: force stop, clear cache, process info.
 - **Storage**: usage per folder + cleanup.
 - **Root shell** with output.
@@ -232,6 +241,9 @@ Same patch as `../nonroot/patch_apk.py`, done on the headset (`NoRoot.java`, `Ap
 - added to `lib/arm64-v8a/`: `libfrida-gadget.so` (`dl/frida-gadget.so`, official 17.27.0), its config, `libvrfrida-loader.js.so`
   and `libvrfrida-agent.js.so` (bridge + this game's plugins embedded + menu, built at patch time).
 - `libmain.so` gets `libfrida-gadget.so` as a DT_NEEDED (new segment for the grown .dynamic/.dynstr, made from PT_NOTE).
+- mod libs (`/sdcard/vrfrida/libs/<pkg>/*.so`, game page > Native libs) can go in too, with the menu or alone ("Libs only", no Frida):
+  `libmain.so` then needs `libvrfrida-libs.so` (`native/libs_loader.c`) instead, which loads them and calls their `JNI_OnLoad`,
+  then loads Gadget if the menu is in. Log: `Android/obb/<pkg>/vrfrida-libs.log`.
 - the loader waits for libil2cpp.so + Menu Delay, then loads the first readable of: `Android/data/<pkg>/files/frida/menu.js`
   (PC kit `--push-only`), `/sdcard/vrfrida/agents/<pkg>.gadget.js` (**Update mods** writes it; only if the game can read /sdcard),
   the copy in the apk.

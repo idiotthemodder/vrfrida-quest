@@ -94,6 +94,23 @@ final class Root {
 
     static boolean alive(java.io.File pidFile) { return sh(aliveTest(pidFile) + " && echo yes").out.trim().equals("yes"); }
 
+    /**
+     * lets frida-inject work with SELinux enforcing: it can't add its own rules on newer Horizon OS (reading the policy fails),
+     * so ksud / magiskpolicy adds them. They're in kernel memory only, gone after a reboot. "" = fine, else what went wrong
+     */
+    static String allowFrida() {
+        return sh(
+            "d=$(id -Z | cut -d: -f3); [ -n \"$d\" ] || { echo \"no SELinux context for root\"; exit; }\n" +
+            "for k in /data/adb/ksud /data/adb/ksu/bin/ksud; do [ -x $k ] && break; k=; done\n" +
+            "if [ -n \"$k\" ]; then add() { $k sepolicy patch \"$1\"; }\n" +
+            "elif command -v magiskpolicy >/dev/null; then add() { magiskpolicy --live \"$1\"; }\n" +
+            "else echo \"no ksud or magiskpolicy\"; exit; fi\n" +
+            "for r in 'domain tmpfs file { open read write getattr execute map }' 'domain domain process execmem'" +
+            " \"domain $d unix_stream_socket { connectto read write getattr getopt }\" \"domain $d fd use\"; do\n" +
+            "  o=$(add \"allow $r\" 2>&1) || echo \"$r: $o\"\n" +
+            "done").out;
+    }
+
     static boolean available() {
         Result r = sh("id -u");
         return r.ok() && r.out.trim().endsWith("0");
