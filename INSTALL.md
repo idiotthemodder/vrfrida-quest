@@ -49,13 +49,13 @@ tiramisu has its own button for opening the developer settings, but it's broken 
 5. Turn on **Wireless debugging** and allow it for your network.
 6. Press the words **Wireless debugging** to open its page, then press **Pair device with pairing code**.
 
-Leave that popup open. It shows a 6-digit code, and an address like `192.168.1.20:37123`. The **pairing port** is the number after the
-`:`, so `37123` in this example. The code and port change every time you open the popup.
+Leave that popup open. It shows a 6-digit code, which changes every time you open the popup. You only need the code, tiramisu finds the
+headset by itself.
 
 ### Pair and root
 
 1. Open **tiramisu** next to the settings window, without closing the popup.
-2. Put in the pairing port and the 6-digit code, then pair.
+2. Type in the 6-digit code, then pair.
 3. When it says it's connected, press **Root**.
 4. Wait a few minutes. The headset does a soft reboot by itself, so the screen can go black for a bit. Don't hold the power button or
    restart it yourself.
@@ -116,9 +116,8 @@ vrfrida and open it again.
 
 ### tiramisu doesn't pair
 
-- Keep the pairing popup open while you type. Closing it makes the code and port stop working.
-- Use the port from the **popup**, not the one on the Wireless debugging page behind it. They're different.
-- Open the popup again to get a new code and port, then retry.
+- Keep the pairing popup open while you type. Closing it makes the code stop working.
+- Open the popup again to get a new code, then retry.
 
 ### tiramisu says this boot already ran root
 
