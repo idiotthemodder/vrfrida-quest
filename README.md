@@ -18,6 +18,7 @@
 
 <p align="center">
   <b><a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest/download/vrfrida.apk">Download vrfrida.apk</a></b>
+  &nbsp;·&nbsp; <b><a href="INSTALL.md">How to install</a></b>
   &nbsp;·&nbsp; <a href="#what-you-can-do-with-it">Examples</a>
   &nbsp;·&nbsp; <a href="#the-in-game-menu">Menu</a>
   &nbsp;·&nbsp; <a href="#plugins">Plugins</a>
@@ -33,13 +34,13 @@ A 2D Quest app that does what `vrfrida.py` does, but on the headset with no PC:
 pick a game → it builds the bridge, pushes plugins / sounds / patterns into the game,
 launches it, waits N seconds after the game process appears, then injects bridge + menu with `frida-inject` (as root).
 
-**With root** (Magisk, accept the su prompt on first open; SELinux permissive helps) you get everything.
+**With root** (allow vrfrida in SukiSU Nova under Superuser, or accept the Magisk prompt on first open; SELinux permissive helps) you get everything.
 **Without root** the app switches to no-root mode: games are still found automatically, and **Patch + install** puts
 Frida Gadget into the game itself (see [below](#no-root-mode-frida-gadget)).
 
 > [!NOTE]
-> **Who can root?** Quest 3 / 3S: only on older Horizon OS builds. Quest 2 and Quest Pro: the latest Horizon OS too, through **kugel**.
-> Everyone else uses no-root mode.
+> **Who can root?** Quest 2, Quest Pro, Quest 3 and Quest 3S, on the latest Horizon OS too, with [tiramisu](https://github.com/justbytee/tiramisu).
+> The [install guide](INSTALL.md) has every step. **Install vrfrida before you root**, or it may not show up in SukiSU Nova.
 
 <table>
   <tr>
