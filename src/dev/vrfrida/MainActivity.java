@@ -1955,6 +1955,11 @@ public class MainActivity extends Activity {
         d.addView(row("Synced look", checkbox(cfg.followGlobal, "use the All games look from the Menu Look tab", v -> { cfg.followGlobal = v; cfg.save(this, pkg); })));
         if (rootOk) d.addView(row("Auth spoof", checkbox(cfg.authSpoof, "spoof root in appsafety so games authenticate (needed by most)", v -> { cfg.authSpoof = v; cfg.save(this, pkg); if (!v && rootOk) io.execute(() -> core.stopSpoof(true)); })));
         d.addView(row("V8 Runtime", checkbox(cfg.v8, "faster than quickjs for heavy hooks", v -> { cfg.v8 = v; cfg.save(this, pkg); })));
+        d.addView(row("Frida server (no-root)", checkbox(cfg.fridaServer,
+                "Gadget listens on 127.0.0.1:" + cfg.fridaServerPort + " inside the next patched game instead of auto-running the menu. "
+                + "Attach from PC: adb forward tcp:" + cfg.fridaServerPort + " tcp:" + cfg.fridaServerPort + " && frida -H 127.0.0.1:" + cfg.fridaServerPort
+                + ". Turn off and Patch+install again to get the menu back.",
+                v -> { cfg.fridaServer = v; cfg.save(this, pkg); })));
         d.addView(row("Push Sounds", checkbox(cfg.sounds, "soundboard clips, converted on the headset", v -> { cfg.sounds = v; cfg.save(this, pkg); })));
         d.addView(row("Push Patterns", checkbox(cfg.patterns, "menu background pictures", v -> { cfg.patterns = v; cfg.save(this, pkg); })));
 

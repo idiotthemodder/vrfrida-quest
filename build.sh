@@ -11,10 +11,19 @@ JAR=$SDK/platforms/android-34/android.jar
 OUT=build
 INJECT=dl/frida-inject           # official frida-inject android-arm64 (see README)
 GADGET=dl/frida-gadget.so        # official frida-gadget android-arm64, put into games by the no-root mode
-GADGET_VERSION=17.27.0
+# Keep inject + gadget on the same frida release so attach/listen handshakes stay compatible.
+FRIDA_VERSION=${FRIDA_VERSION:-17.32.1}
+GADGET_VERSION=$FRIDA_VERSION
+INJECT_VERSION=$FRIDA_VERSION
 TOOLKIT_BRIDGE=$(ls ~/.local/share/pipx/venvs/il2cpp-toolkit/lib/python3*/site-packages/il2cpp_toolkit/assets/frida-il2cpp-bridge.js | head -1)
 
-[ -f "$INJECT" ] || { echo "missing $INJECT"; exit 1; }
+mkdir -p dl
+if [ ! -f "$INJECT" ]; then
+    echo "== downloading frida-inject $INJECT_VERSION"
+    curl -fL "https://github.com/frida/frida/releases/download/$INJECT_VERSION/frida-inject-$INJECT_VERSION-android-arm64.xz" -o "$INJECT.xz"
+    xz -d "$INJECT.xz"
+    chmod 755 "$INJECT"
+fi
 if [ ! -f "$GADGET" ]; then
     echo "== downloading frida-gadget $GADGET_VERSION"
     curl -fL "https://github.com/frida/frida/releases/download/$GADGET_VERSION/frida-gadget-$GADGET_VERSION-android-arm64.so.xz" -o "$GADGET.xz"
