@@ -287,3 +287,8 @@ runs there the first time) into `assets/vrshell_cursor.js`.
   **Unload menu** kills it, which unloads the script.
 - `dl/frida-inject` is the official frida 17.24.3 android-arm64 release, packed as `lib/arm64-v8a/libfrida-inject.so`.
 - signing key: `vrfrida.keystore` (keep it, or updates need an uninstall first).
+
+## License
+
+Copyright (C) 2026 idiotthemodder. Licensed under [GPL-3.0](LICENSE): use it, change it and share it, but keep this
+copyright notice, and if you share a fork or anything built on this code, it has to be open source under GPL-3.0 too.
