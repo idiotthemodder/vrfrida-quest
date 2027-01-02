@@ -37,10 +37,11 @@ final class GameLogcat {
         file = fileFor(pkg);
         Paths.LOGS.mkdirs();
         // -T 2000: the last 2000 lines from before the start too (catches the game's boot when started right after Launch)
-        String cmd = "logcat -v threadtime -v uid -T 2000" + (warnOnly ? " *:W" : "");
+        String cmd = "logcat -v threadtime -v uid -T 2000" + (warnOnly ? " VrApi:I *:W" : "");   // VrApi: the FPS report needs it
         // "-v uid" prints the uid as a number on Horizon OS (10252), as a name (u0_a252) on some other builds.
         // line: date time uid pid tid level tag: message -> compare the 3rd column exactly
         String wantNum = String.valueOf(uid), wantName = uidName(uid);
+        String since = new java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(new java.util.Date());
         running = true;
         thread = new Thread(() -> {
             try (FileWriter out = new FileWriter(file, false)) {
@@ -49,9 +50,21 @@ final class GameLogcat {
                 BufferedReader in = new BufferedReader(new InputStreamReader(proc.getInputStream()));
                 String l;
                 long lastUi = 0;
+                FpsStats fps = null;
+                String fpsPid = "";
+                boolean live = false;
                 while (running && (l = in.readLine()) != null) {
                     String[] tk = l.trim().split("\\s+", 4);
                     if (tk.length < 4 || !(tk[2].equals(wantNum) || tk[2].equals(wantName))) continue;
+                    if (FpsStats.is(tk[3])) {
+                        // the lines from before the start belong to an earlier run
+                        if (live |= (tk[0] + " " + tk[1]).compareTo(since) >= 0) {
+                            String pid = tk[3].split("\\s", 2)[0];
+                            if (!pid.equals(fpsPid)) { fpsPid = pid; fps = new FpsStats(System.currentTimeMillis()); }
+                            if (fps.add(tk[3]) && fps.n % 10 == 0) fps.save(FpsStats.file(pkg));
+                        }
+                        if (warnOnly) continue;
+                    }
                     String shown = tk[0] + " " + tk[1] + "  " + tk[3];   // uid column dropped, it's the same on every line
                     synchronized (lines) { lines.addLast(shown); if (lines.size() > MAX) lines.removeFirst(); }
                     total++;

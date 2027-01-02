@@ -176,11 +176,23 @@ final class Bridge {
             log.log(exports.size() + " exports");
             String template = Files.readAsset(ctx, "frida-il2cpp-bridge.js");
             String patched;
-            boolean plain = false;
-            for (String[] x : exports) if (x[0].equals("il2cpp_init")) { plain = true; break; }
-            if (plain) {
+            boolean plain = false, api = false;
+            for (String[] x : exports) {
+                if (x[0].equals("il2cpp_init")) plain = true;
+                if (x[0].equals("il2cpp_class_from_name")) api = true;
+            }
+            Map<String, Long> layout = plain && !api ? layoutMap(so, exports, Files.readAsset(ctx, "il2cpp_layouts.txt")) : null;
+            if (layout != null) {
+                log.log("the il2cpp names are stripped, mapped " + layout.size() + " functions by their position after il2cpp_init");
+                patched = template + exportMap(layout);
+            } else if (plain && !api) {
+                throw new Exception("this game strips its il2cpp names and no known layout fits it (new Unity version?), keeping the old bridge");
+            } else if (plain) {
                 log.log("this game exports the real il2cpp_* names, using the plain bridge");
                 patched = template;
+            } else if ((layout = suffixMap(exports, template)) != null) {
+                log.log("the il2cpp names are scrambled and not between the marker symbols, mapped " + layout.size() + " by their ending");
+                patched = template + exportMap(layout);
             } else {
                 Map<String, String> map = symbolMap(exports, log);
                 if (map.isEmpty()) throw new Exception("couldn't map any il2cpp exports (no exports between the marker symbols)");
@@ -278,6 +290,31 @@ final class Bridge {
         }
     }
 
+    // Unity 6 (e.g. Brick Tag 2) hides its version from the bridge: every lookup scanned all of libil2cpp.so and failed,
+    // 4 to 10 s frozen each time. Read it from libunity.so instead. Added when the agent is written, so bridges built
+    // before this get it too. Lazy: libunity.so may not be loaded yet. Not found = the bridge's own lookup runs.
+    // readCString(16) keeps going past the NUL, so the regex must not end in $.
+    static final String UNITY6 = "\n;(function () {\n"
+        + "    let v, done = false;\n"
+        + "    Object.defineProperty(Il2Cpp.$config, \"unityVersion\", { configurable: true, enumerable: true, set(x) { v = x; }, get() {\n"
+        + "        const m = v === undefined && !done ? Process.findModuleByName(\"libunity.so\") : null;\n"
+        + "        if (m) {\n"
+        + "            done = true;\n"
+        + "            for (const r of m.enumerateRanges(\"r--\")) {\n"
+        + "                try {\n"
+        + "                    v = Memory.scanSync(r.base, r.size, \"36 30 30 30 2e\")\n"
+        + "                        .map(h => /^6\\d{3}\\.\\d{1,2}\\.\\d{1,2}[abcfp]\\d+/.exec(h.address.readCString(16))?.[0]).find(s => s);\n"
+        + "                } catch (e) { }\n"
+        + "                if (v !== undefined) { console.log(\"[vrfrida] unity version \" + v); break; }\n"
+        + "            }\n"
+        + "        }\n"
+        + "        return v;\n"
+        + "    } });\n"
+        + "})();\n";
+
+    /** the bridge as it goes into an agent */
+    static String source(File bridge) throws Exception { return new String(Files.read(bridge), StandardCharsets.UTF_8) + UNITY6; }
+
     static void extract(Lib lib, File dst) throws Exception {
         try (ZipFile z = new ZipFile(lib.apk); InputStream in = z.getInputStream(z.getEntry(lib.member));
              FileOutputStream out = new FileOutputStream(dst)) {
@@ -299,27 +336,145 @@ final class Bridge {
             if (m.get(4) != 2) throw new Exception("32-bit libil2cpp.so isn't supported (Quest games are arm64)");
             long shoff = m.getLong(0x28);
             int shentsize = m.getShort(0x3A) & 0xffff, shnum = m.getShort(0x3C) & 0xffff, shstrndx = m.getShort(0x3E) & 0xffff;
-            long shstrOff = m.getLong((int) (shoff + (long) shstrndx * shentsize + 0x18));
+            long shstrOff = shnum == 0 ? 0 : m.getLong((int) (shoff + (long) shstrndx * shentsize + 0x18));
+            boolean dynsym = false;
             for (int i = 0; i < shnum; i++) {
                 int h = (int) (shoff + (long) i * shentsize);
                 String sname = cstr(m, shstrOff + (m.getInt(h) & 0xffffffffL));
                 if (!sname.equals(".dynsym") && !sname.equals(".symtab")) continue;
+                if (sname.equals(".dynsym")) dynsym = true;
                 long off = m.getLong(h + 0x18), size = m.getLong(h + 0x20), ent = m.getLong(h + 0x38);
                 int link = m.getInt(h + 0x28);
                 long strOff = m.getLong((int) (shoff + (long) link * shentsize + 0x18));
                 if (ent == 0) ent = 24;
-                for (long s = off; s + ent <= off + size; s += ent) {
-                    int bind = (m.get((int) s + 4) & 0xff) >> 4;
-                    long value = m.getLong((int) s + 8);
-                    long nameIdx = m.getInt((int) s) & 0xffffffffL;
-                    if ((bind == 1 || bind == 2) && value > 0 && nameIdx != 0) {
-                        String name = cstr(m, strOff + nameIdx);
-                        if (!name.isEmpty()) out.add(new String[]{name, Long.toString(value)});
-                    }
-                }
+                symbols(m, off, size, ent, strOff, out);
+            }
+            if (!dynsym) {      // section table stripped (Big Scary): find the symbols the way the linker does
+                long dyn = segment(m, 2);                                  // PT_DYNAMIC
+                Map<Long, Long> tags = new HashMap<>();
+                for (long o = dyn; dyn >= 0 && m.getLong((int) o) != 0; o += 16) tags.putIfAbsent(m.getLong((int) o), m.getLong((int) o + 8));
+                Long hash = tags.get(4L), str = tags.get(5L), sym = tags.get(6L);
+                // shortcut: the symbol count comes from DT_HASH, add DT_GNU_HASH when a game has only that one
+                if (hash != null && str != null && sym != null)
+                    symbols(m, offset(m, sym), m.getInt((int) offset(m, hash) + 4) * 24L, 24, offset(m, str), out);
             }
         }
         return out;
+    }
+
+    private static void symbols(ByteBuffer m, long off, long size, long ent, long strOff, List<String[]> out) {
+        for (long s = off; s + ent <= off + size; s += ent) {
+            int bind = (m.get((int) s + 4) & 0xff) >> 4;
+            long value = m.getLong((int) s + 8);
+            long nameIdx = m.getInt((int) s) & 0xffffffffL;
+            if ((bind == 1 || bind == 2) && value > 0 && nameIdx != 0) {
+                String name = cstr(m, strOff + nameIdx);
+                if (!name.isEmpty()) out.add(new String[]{name, Long.toString(value)});
+            }
+        }
+    }
+
+    /** file offset of the first segment of this type, -1 = none */
+    private static long segment(ByteBuffer m, int type) {
+        for (int i = 0, p = (int) m.getLong(0x20); i < (m.getShort(0x38) & 0xffff); i++, p += 56)
+            if (m.getInt(p) == type) return m.getLong(p + 8);
+        return -1;
+    }
+
+    /** address -> file offset */
+    private static long offset(ByteBuffer m, long addr) throws Exception {
+        for (int i = 0, p = (int) m.getLong(0x20); i < (m.getShort(0x38) & 0xffff); i++, p += 56) {
+            long va = m.getLong(p + 16);
+            if (m.getInt(p) == 1 && addr >= va && addr < va + m.getLong(p + 32)) return addr - va + m.getLong(p + 8);
+        }
+        throw new Exception("address 0x" + Long.toHexString(addr) + " isn't in the file");
+    }
+
+    /**
+     * name -> address of the il2cpp API when a library kept il2cpp_init but stripped the other names. The same Unity version
+     * compiles the API to the same layout (il2cpp_layouts.txt, from a game that kept the names). A layout only counts when every
+     * name that is left and every function start + size (unwind table) agree. null = none fits.
+     * keep in sync with map_by_layout in makebridge.py
+     */
+    static Map<String, Long> layoutMap(File so, List<String[]> exports, String layouts) throws Exception {
+        Map<String, Long> byName = new HashMap<>();
+        for (String[] e : exports) byName.put(e[0], Long.parseLong(e[1]));
+        Long base = byName.get("il2cpp_init");
+        if (base == null) return null;
+        try (RandomAccessFile raf = new RandomAccessFile(so, "r"); FileChannel ch = raf.getChannel()) {
+            MappedByteBuffer m = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size());
+            m.order(ByteOrder.LITTLE_ENDIAN);
+            int hdr = (int) segment(m, 0x6474e550);                        // PT_GNU_EH_FRAME: sorted (function, unwind entry) pairs
+            if (hdr < 0 || m.getInt(hdr) != 0x3b031b01) return null;
+            long va = 0;
+            for (int i = 0, p = (int) m.getLong(0x20); i < (m.getShort(0x38) & 0xffff); i++, p += 56)
+                if (m.getInt(p) == 0x6474e550) va = m.getLong(p + 16);
+            Map<Long, Long> entry = new HashMap<>();
+            for (int i = 0, n = m.getInt(hdr + 8), p = hdr + 12; i < n; i++, p += 8) {
+                long fn = va + m.getInt(p);
+                if (fn >= base && fn < base + 0x10000) entry.put(fn, va + m.getInt(p + 4));
+            }
+            for (String block : layouts.split("(?m)^#")) {
+                Map<String, Long> map = new LinkedHashMap<>();
+                boolean fits = true;
+                for (String line : block.split("\n")) {
+                    if (!line.startsWith("il2cpp_")) continue;
+                    String[] w = line.trim().split(" ");
+                    long addr = base + Long.parseLong(w[1]);
+                    Long left = byName.get(w[0]), fde = entry.get(addr);
+                    if (left != null && left != addr || fde == null || m.getInt((int) offset(m, fde) + 12) != Integer.parseInt(w[2])) { fits = false; break; }
+                    map.put(w[0], addr);
+                }
+                if (fits && !map.isEmpty()) return map;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * name -> address when the API sits under random prefixes (OsEywB_string_new_len) outside the marker symbols symbolMap uses
+     * (Fearing Gorilla, OG Cloudy). null = symbolMap's range has them, or too few names fit.
+     * keep in sync with map_scrambled_exports in makebridge.py
+     */
+    static Map<String, Long> suffixMap(List<String[]> exports, String bridge) {
+        java.util.Set<String> want = new java.util.TreeSet<>();
+        Matcher q = Pattern.compile("\"(il2cpp_\\w+)\"").matcher(bridge);
+        while (q.find()) want.add(q.group(1));
+        want.add("il2cpp_runtime_invoke");             // UniversalMenu looks this one up itself
+        Map<String, Long> byName = new HashMap<>();
+        List<Object[]> hits = new ArrayList<>();       // {address, api name}
+        for (String[] e : exports) {
+            long addr = Long.parseLong(e[1]);
+            byName.put(e[0], addr);
+            String api = want.contains(e[0]) ? e[0] : null;
+            for (int i = 1; api == null && i <= 8 && i < e[0].length(); i++)       // shortest prefix = longest ending
+                if (e[0].charAt(i) == '_' && !e[0].startsWith("_Z") && want.contains("il2cpp" + e[0].substring(i))) api = "il2cpp" + e[0].substring(i);
+            if (api != null) hits.add(new Object[]{addr, api});
+        }
+        hits.sort((a, b) -> Long.compare((Long) a[0], (Long) b[0]));
+        int best = 0, end = 0;                         // the API is one tight run of addresses: take the longest
+        for (int i = 0, from = 0; i < hits.size(); i++) {
+            if (i > 0 && (Long) hits.get(i)[0] - (Long) hits.get(i - 1)[0] > 0x1000) from = i;
+            if (i + 1 - from > end - best) { best = from; end = i + 1; }
+        }
+        long s = byName.getOrDefault(ExportNames.START, 0L), e = byName.getOrDefault(ExportNames.END, 0L);
+        Map<String, Long> map = new LinkedHashMap<>();
+        int between = 0;
+        for (Object[] h : hits.subList(best, end)) {
+            long addr = (Long) h[0];
+            if (s < addr && addr < e) between++;
+            map.putIfAbsent((String) h[1], addr);
+        }
+        for (String n : want) if (byName.containsKey(n)) map.put(n, byName.get(n));
+        return between < 20 && map.size() >= want.size() * 0.8 ? map : null;
+    }
+
+    /** the bridge's own hook for functions it can't find by name (same block makebridge.py writes) */
+    static String exportMap(Map<String, Long> map) {
+        StringBuilder sb = new StringBuilder("\nIl2Cpp.$config.exports = {\n");
+        for (Map.Entry<String, Long> e : map.entrySet())
+            sb.append("    \"").append(e.getKey()).append("\": () => Il2Cpp.module.base.add(0x").append(Long.toHexString(e.getValue())).append("),\n");
+        return sb.append("};\n").toString();
     }
 
     private static String cstr(ByteBuffer m, long at) {
@@ -346,8 +501,13 @@ final class Bridge {
         log.log(filtered.size() + " exports between " + ExportNames.START + " and " + ExportNames.END);
         Map<String, String> map = new LinkedHashMap<>();
         int missing = 0;
-        for (int i = 0; i < ExportNames.NAMES.length; i++) {
-            if (i < filtered.size()) map.put(ExportNames.NAMES[i], filtered.get(i)[0]);
+        // functions newer Unity versions added mid-list (keep in sync with NEWER_API in makebridge.py)
+        List<String> names = new ArrayList<>(java.util.Arrays.asList(ExportNames.NAMES));
+        int extra = filtered.size() - names.size();
+        if (extra == 1 || extra == 2) names.add(names.indexOf("il2cpp_gchandle_new"), "il2cpp_gc_is_heap_ptr");             // 6000.5
+        if (extra == 2) names.add(names.indexOf("il2cpp_class_enum_basetype"), "il2cpp_assembly_get_object");   // 6000.6
+        for (int i = 0; i < names.size(); i++) {
+            if (i < filtered.size()) map.put(names.get(i), filtered.get(i)[0]);
             else missing++;
         }
         if (missing > 0) log.log("warning: no export for " + missing + " il2cpp api names");

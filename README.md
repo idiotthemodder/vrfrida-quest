@@ -17,6 +17,7 @@
 
 <p align="center">
   <b><a href="https://github.com/idiotthemodder/vrfrida-quest/releases/latest/download/vrfrida.apk">Download vrfrida.apk</a></b>
+  &nbsp;·&nbsp; <b><a href="INSTALL.md">How to install</a></b>
   &nbsp;·&nbsp; <a href="#what-you-can-do-with-it">Examples</a>
   &nbsp;·&nbsp; <a href="#the-in-game-menu">Menu</a>
   &nbsp;·&nbsp; <a href="#plugins">Plugins</a>
@@ -32,13 +33,13 @@ A 2D Quest app that does what `vrfrida.py` does, but on the headset with no PC:
 pick a game → it builds the bridge, pushes plugins / sounds / patterns into the game,
 launches it, waits N seconds after the game process appears, then injects bridge + menu with `frida-inject` (as root).
 
-**With root** (Magisk, accept the su prompt on first open; SELinux can stay enforcing: vrfrida adds the rules frida-inject needs each time it opens) you get everything.
+**With root** (allow vrfrida in SukiSU Nova under Superuser, or accept the Magisk prompt on first open; SELinux can stay enforcing: vrfrida adds the rules frida-inject needs each time it opens) you get everything.
 **Without root** the app switches to no-root mode: games are still found automatically, and **Patch + install** puts
 Frida Gadget into the game itself (see [below](#no-root-mode-frida-gadget)).
 
 > [!NOTE]
-> **Who can root?** Quest 3 / 3S: only on older Horizon OS builds. Quest 2 and Quest Pro: the latest Horizon OS too, through **kugel**.
-> Everyone else uses no-root mode.
+> **Who can root?** Quest 2, Quest Pro, Quest 3 and Quest 3S, on the latest Horizon OS too, with [tiramisu](https://github.com/justbytee/tiramisu).
+> The [install guide](INSTALL.md) has every step. **Install vrfrida before you root**, or it may not show up in SukiSU Nova.
 
 <table>
   <tr>
@@ -66,12 +67,14 @@ A few things people actually use it for:
 - **Movement mods.** Fly, speed boost, super jump, teleport gun, noclip, long arms and hand platforms, all from the
   **Mods** tab, each with its own button mapping.
 - **Soundboard in voice chat.** Drop audio files into `/sdcard/vrfrida/sounds/` and play them into the mic from the
-  **Mic** tab, in party chat and in every game's voice chat.
+  **Mic** tab, in party chat and in every game's voice chat. **Bind** puts a sound on a controller button.
+- **Open files with vrfrida.** Pick vrfrida for a downloaded `.js` plugin, sound, `.apk` or module `.zip`. It asks first, and plugins get the same scan and code view as community ones.
 - **Get plugins without touching files.** Install from the **Store** tab. Official plugins update by themselves.
 - **Tune the headset.** 120 Hz, a CPU / GPU boost, higher render resolution or Wi-Fi ADB from the **Tools** tab.
 - **Share your look.** **Copy style code** gives you a `vrstyle:` string, and anyone can paste it to get the same theme,
   layout, cursor and sounds.
-- **Debug a crash.** The **Info** tab collects tombstones and the crash buffer. The menu keeps the last run's console in
+- **Debug a crash.** After a crash the **Logcat** tab says what most likely happened and shows the button that helps
+  (rebuild the bridge, a longer Menu Delay, your plugins). The **Info** tab collects tombstones and the crash buffer. The menu keeps the last run's console in
   `imgui_plugins/run.log` (and the one before as `run.prev.log`), so a crashed run's log is still there after a relaunch.
 
 ## The in-game menu
@@ -98,6 +101,11 @@ Other things the menu does:
 - **Wrist menu** or a menu docked in front of your face, with a laser pointer and an on-screen keyboard
 - **Edit mode** (pencil button): move, hide and reorder rows
 - **Saves**: settings are saved per game automatically. **Copy Look Code** / **Paste Look Code** share a menu look as text
+- **Saved Spots** (Mods tab): save where you stand, teleport back later. Kept per game and scene
+- **Values** (Scene tab): pick an object, press **Values** on one of its components, change what's in it while the game runs.
+  **Hold** keeps writing the value every frame
+- **Save As Plugin** (Patcher and Scene tab): turns the patches that are on and the held values into a normal plugin file.
+  The app copies it to `/sdcard/vrfrida/plugins` on the next launch
 - **System page**: questfetch, neofetch for the headset
 - **Chat tab**: end-to-end encrypted chat between menu users
 - **Crash guard**: if a mod crashes the game, the next launch starts with it turned off and tells you which one it was
@@ -171,11 +179,12 @@ What a plugin gets:
 |---|---|
 | **Games** | Every installed game, found automatically. Pick one, set the delay, **Launch + inject** / **Inject now** / **Unload**. No-root: **Patch + install**. |
 | **Plugins** | Turn plugins on / off per game. The `// game:` line decides which ones each game gets, same rules as `vrfrida.py`. |
-| **Store** | Plugin store from the public store repo. Official plugins update themselves. Community plugins show a warning before every install and update. You can also upload plugins for review. |
+| **Store** | Plugin store from the public store repo. Official plugins update themselves. **Go back** returns to the version before the last update. Cards say when your game is newer than the version a plugin was tested on. Community plugins show a warning before every install and update. You can also upload plugins for review. |
 | **Menu Look** | Edits the selected game's `imgui_plugins/settings.json`: theme, size, background, pattern, laser, pointer, sounds, saving. Live preview using the menu's own colors and textures. |
 | **Log** | Injector + menu console for the game. **Updates** lives here (self-update from GitHub Releases). |
 | **Info** | *questfetch* (neofetch for the headset), a copyable debug report, and crash reports (tombstones, crash buffer, the patched game's own log). |
-| **Logcat** | Every line the game writes (Unity, Normcore, its own Java code), saved to `logs/<pkg>-logcat.txt`. |
+| **Logcat** | Every line the game writes (Unity, Normcore, its own Java code), saved to `logs/<pkg>-logcat.txt`. While it records, the game page also gets the FPS, heat and GPU load of every run. |
+| **Sound packs** | Packs of soundboard clips made by users: listen, get, or upload your own (reviewed before they show up). |
 | **Mic** | System-wide soundboard (root): plays sounds into the mic for party chat and every game's voice chat. |
 | **Tools** | Root toolbox, [details below](#tools-root). |
 | **Customize** | How the app itself looks, sounds and feels, [details below](#customize). |
@@ -192,8 +201,9 @@ Everything is saved in the `applook` pref and has a default, so old installs jus
 - **Themes**: Auto, Meta blue, UXpatcher, Violet, Rose, Emerald, Sunset, Ocean, Crimson, Gold, Mono, or any custom hue.
   Each one comes in **Dark**, **AMOLED black** or **Light**.
 - **Layout**: navigation rail on the left or right, or tabs on the top or bottom; labels on or off; UI size; corner roundness; font.
-- **Animated background**: aurora, particles (they lean toward your pointer), waves, synthwave grid, or the synced menu
-  background. Strength and speed sliders.
+  **Scale with window** makes everything bigger or smaller with the window (off by default).
+- **Animated background**: aurora, particles (they lean toward your pointer), waves, synthwave grid, your own picture
+  (App background > Wallpaper, the colors can follow it), or the synced menu background. Strength and speed sliders.
 - **Motion**: press / enter animations, on or off, with a speed slider.
 - **Sounds**: 20 UI sounds (click, tab, toggle on/off, open/close, copy, delete, success, error, notify, whoosh...) in
   **7 packs**: Soft (marimba), Glass (bells), Wood (plucked), Minimal, Sci-fi, Bubble, Retro 8-bit. They are made at
@@ -219,7 +229,7 @@ Everything is saved in the `applook` pref and has a default, so old installs jus
 - **Controllers**: pair, unpair, reconnect. **Network and privacy**: internet kill switch (home network keeps working), block Meta servers, stop telemetry, always allow USB file transfer.
 - **System**: minimum fan speed, lock the boot partitions against writes, dogfood hub.
 - **Root modules**: turn on / off, remove, install a `.zip`. **Apps**: install an APK, open, disable, uninstall.
-- **Shell+**: installs Shell+ (bundled, from `../shellplus`) and [UX Patcher](https://github.com/Lumince/Quest-UX-Patcher) (downloaded), opens Shell+, or removes it again. Also installs [Dock Editor](https://github.com/Lumince/DockEditor) (downloaded): pick the dock's pinned apps, root only, works without Shell+.
+- **Shell+**: installs Shell+ (bundled, from `../shellplus`) and [UX Patcher](https://github.com/Lumince/Quest-UX-Patcher) (downloaded), opens Shell+, or removes it again. Also installs [Dock Editor](https://github.com/Lumince/DockEditor) (downloaded): pick the dock's pinned apps, root only, works without Shell+. **Use vrfrida's colors** copies the app's colors into Shell+, and it tells you when Shell+ stopped loading into an app that kept crashing.
 - **Selected game**: force stop, clear cache, process info.
 - **Storage**: usage per folder + cleanup.
 - **Root shell** with output.
@@ -252,7 +262,7 @@ Same patch as `../nonroot/patch_apk.py`, done on the headset (`NoRoot.java`, `Ap
 - games with `extractNativeLibs=false` (uncompressed libs) get a warning: Gadget may not find its config there.
 
 ## App updates (GitHub Releases)
-Log tab -> Updates: set `owner/repo` (default from `update_repo.txt` at build time), Check for updates / Update.
+Log tab -> Updates: set `owner/repo` (default from `update_repo.txt` at build time), Check for updates / Update. After an update a popup shows its release notes once; without root a new version also gets a popup (Update / Later). The switch for the anonymous stats is there too.
 The app also checks by itself every 6 h. A release tag `v<N>` newer than the installed versionCode with a `vrfrida.apk`
 asset gets offered; the apk must be signed with `vrfrida.keystore` (checked before installing). A `menu.js` asset
 replaces `/sdcard/vrfrida/menu.js` only if it's newer than the local one. The repo must be public.
@@ -274,8 +284,10 @@ runs there the first time) into `assets/vrshell_cursor.js`.
 |---|---|
 | `/sdcard/vrfrida/menu.js` | compiled UniversalMenu.ts (from --sync; else the copy bundled in the apk) |
 | `/sdcard/vrfrida/plugins/` | all plugins; the `// game:` line picks which get copied into each game (same rules as vrfrida.py) |
+| `/sdcard/vrfrida/store/sounds/<id>/` | downloaded sound packs |
 | `/sdcard/vrfrida/sounds/`, `sounds/<pkg>/` | any audio. converted on the headset (MediaCodec) to 24 kHz mono wav in `.sound_cache/` |
 | `/sdcard/vrfrida/patterns/` | menu background patterns |
+| `/sdcard/vrfrida/wallpapers/` | your own pictures for the app background and the menu's Wallpaper background |
 | `/sdcard/vrfrida/bridges/<pkg>/` | patched bridge + meta.json. same format as Mods/bridges, rebuilt on the headset when the game updates |
 | `/sdcard/vrfrida/agents/<pkg>.js` | bridge + menu in one file (what frida-inject loads) |
 | `/sdcard/vrfrida/logs/<pkg>.log` | injector + menu console output (shown in the app) |
@@ -290,4 +302,5 @@ runs there the first time) into `assets/vrshell_cursor.js`.
   `frida-inject -p PID -s agents/<pkg>.js -R v8`. It outlives the app (Quest pauses 2D apps when a game opens).
   **Unload menu** kills it, which unloads the script.
 - `dl/frida-inject` is the official frida 17.24.3 android-arm64 release, packed as `lib/arm64-v8a/libfrida-inject.so`.
+- `test/run.sh` checks the parts that need no headset (crash causes, FPS report, plugin rollback). Run `./build.sh` once first
 - signing key: `vrfrida.keystore` (keep it, or updates need an uninstall first).

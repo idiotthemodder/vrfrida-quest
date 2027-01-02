@@ -77,7 +77,7 @@ final class NoRoot {
                 ZipEntry e = z.getEntry(ABI_DIR + LIBS_LOADER);
                 if (e == null) continue;
                 String s;
-                try (InputStream in = z.getInputStream(e)) { s = new String(in.readAllBytes(), StandardCharsets.ISO_8859_1); }
+                try (InputStream in = z.getInputStream(e)) { s = new String(Files.readAll(in), StandardCharsets.ISO_8859_1); }
                 int at = s.indexOf(LIBS_MARK) + LIBS_MARK.length();
                 List<String> out = new ArrayList<>();
                 for (String n : s.substring(at, s.indexOf('\0', at)).split("\n")) if (!n.isEmpty() && !n.equals(GADGET)) out.add(n);
@@ -114,7 +114,7 @@ final class NoRoot {
             try (ZipFile z = new ZipFile(apk)) {
                 ZipEntry v = z.getEntry(VERSION_LIB);
                 if (v != null) try (InputStream in = z.getInputStream(v)) {
-                    String t = new String(in.readAllBytes(), StandardCharsets.UTF_8).replaceAll("[^0-9]", "");
+                    String t = new String(Files.readAll(in), StandardCharsets.UTF_8).replaceAll("[^0-9]", "");
                     if (!t.isEmpty()) return Long.parseLong(t);
                 }
                 if (z.getEntry(ABI_DIR + GADGET) != null) gadget = true;
@@ -163,7 +163,7 @@ final class NoRoot {
             Files.jsonQuote(new String(Files.read(p), StandardCharsets.UTF_8), sb);
         }
         sb.append("};\n");
-        sb.append("Script.evaluate(\"/frida-il2cpp-bridge.js\", "); Files.jsonQuote(new String(Files.read(bridge), StandardCharsets.UTF_8), sb); sb.append(");\n");
+        sb.append("Script.evaluate(\"/frida-il2cpp-bridge.js\", "); Files.jsonQuote(Bridge.source(bridge), sb); sb.append(");\n");
         sb.append("Script.evaluate(\"/UniversalMenu.js\", "); Files.jsonQuote(menu, sb); sb.append(");\n");
         log.log(plugins.size() + " plugin(s) embedded");
         String agent = sb.toString();
@@ -513,14 +513,15 @@ final class NoRoot {
                     return;
                 }
                 if (st == PackageInstaller.STATUS_SUCCESS) {
-                    log.log("installed the patched " + pkg + ". Start it from your library: the menu loads after the game boots + the delay (hold Y)");
+                    if (!new File(act.getExternalFilesDir("patched"), pkg).isDirectory()) log.log("installed " + pkg);   // an apk opened with vrfrida
+                    else log.log("installed the patched " + pkg + ". Start it from your library: the menu loads after the game boots + the delay (hold Y)");
                     // a fresh install (store copy uninstalled first) starts with no runtime permissions: voice chat needs the mic back
                     if (needsMicAgain(pkg))
                         log.log("the reinstall reset the game's permissions: allow the Microphone when the game asks, or voice chat stays silent (Quest Settings > Privacy & Safety > App permissions > Microphone)");
                     for (File f : new File[]{new File(act.getExternalFilesDir("patched"), pkg)}) deleteTree(f);
                 } else {
                     String msg = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-                    log.log("install failed (" + st + "): " + msg + (installed(act, pkg) ? "" : ". The patched apks are kept in " + new File(act.getExternalFilesDir("patched"), pkg)));
+                    log.log("install failed (" + st + "): " + msg + (installed(act, pkg) || !new File(act.getExternalFilesDir("patched"), pkg).isDirectory() ? "" : ". The patched apks are kept in " + new File(act.getExternalFilesDir("patched"), pkg)));
                 }
                 restoreObb(pkg);
                 done.run();

@@ -4,7 +4,8 @@
 // This works on that block before audioflinger hands it to the apps, so they all get it as your voice:
 //   soundboard    adds a sound
 //   voice changer pitch / formant shift (TD-PSOLA) + effects, gain, noise gate
-//   feedback      copies the result into a ring that a C hook on the speaker output (StreamOutHal*::write) mixes in
+//   feedback      copies the result into a ring that a C hook on the speaker output mixes in: StreamOutHal*::write, and
+//                 AudioStreamInternalPlay::write for AAudio's shared mixer (newer Quest OS plays everything through that)
 // Per-app volume: a C hook on AudioMixer::setParameter scales the volume the mixer gets for chosen tracks (the app
 // maps package -> mixer track names from dumpsys). Both C hooks run on audio threads (FastMixer is real-time), so
 // they never touch JS: JS only fills their tables / ring.
@@ -216,12 +217,15 @@ function fxRun(st, x, F, p) {
 var C_SRC = [
     "#include <gum/guminterceptor.h>",
     "extern int gettid(void);",
+    "extern int AAudioStream_getChannelCount(void *);",
+    "extern int AAudioStream_getFormat(void *);",
     "#define MON_N 32768",
     "#define MON_MASK (MON_N - 1)",
     /* all shared state lives in memory JS allocated (CModule's own globals aren't writable from JS) */
     "extern float mon_buf[MON_N];",
     "extern volatile unsigned mon_w, mon_r;",
-    "extern volatile int mon_on;",
+    "extern volatile int mon_on, mon_go;",
+    "extern volatile unsigned mon_need;",   /* samples to have ready before playing: one mic block + 10 ms */
     "extern volatile float mon_gain;",
     "extern volatile int out_n;",
     "extern int out_bytes[16], out_fs[16], out_bits[16];",   /* bits: 16, 32, 24 (8_24), 0 = float. bytes 0 = any size */
@@ -232,27 +236,18 @@ var C_SRC = [
     "extern float vol_val[64];",
     "extern volatile unsigned out_writes, vol_hits;",
     "",
-    "void out_enter(GumInvocationContext *ic) {",
-    "  out_writes++;",
-    "  if (!mon_on) return;",
-    "  void *self = gum_invocation_context_get_nth_argument(ic, 0);",
-    "  char *buf = (char *) gum_invocation_context_get_nth_argument(ic, 1);",
-    "  int bytes = (int) (gsize) gum_invocation_context_get_nth_argument(ic, 2);",
-    "  int i, k = -1, n = out_n;",
-    "  for (i = 0; i < n; i++) if (out_bytes[i] == bytes || out_bytes[i] == 0) { k = i; break; }",
-    "  if (k < 0 || buf == 0) return;",
+    "static void mon_mix(void *self, char *buf, int frames, int ch, int bits) {",
+    "  if (buf == 0 || ch < 1 || ch > 8) return;",
     "  gint64 now = g_get_monotonic_time();",
     "  if (mon_owner != self) { if (now - mon_owner_at < 200000) return; mon_owner = self; }",   /* one speaker stream only */
     "  mon_owner_at = now;",
-    "  int fs = out_fs[k], bits = out_bits[k], bps = bits == 16 ? 2 : 4, ch = fs / bps;",
-    "  if (ch < 1 || ch > 8) return;",
-    "  int frames = bytes / fs;",
-    "  unsigned r = mon_r, w = mon_w;",
-    "  if (w - r > 9600) r = w - 1920;",   /* fell behind (clock drift, a stall): jump to ~40 ms of delay */
+    "  unsigned r = mon_r, w = mon_w, need = mon_need;",
+    "  if (!mon_go) { if (w - r < need) return; mon_go = 1; }",
+    "  if (w - r > 3 * need) r = w - need;",   /* fell behind (clock drift, a stall): catch up instead of staying late */
     "  float g = mon_gain;",
     "  int f, c;",
     "  for (f = 0; f < frames; f++) {",
-    "    if (r == w) break;",
+    "    if (r == w) { mon_go = 0; break; }",
     "    float s = mon_buf[r & MON_MASK] * g; r++;",
     "    for (c = 0; c < ch; c++) {",
     "      int j = f * ch + c;",
@@ -263,6 +258,27 @@ var C_SRC = [
     "    }",
     "  }",
     "  mon_r = r;",
+    "}",
+    "",
+    "void out_enter(GumInvocationContext *ic) {",
+    "  out_writes++;",
+    "  if (!mon_on) return;",
+    "  int bytes = (int) (gsize) gum_invocation_context_get_nth_argument(ic, 2);",
+    "  int i, k = -1, n = out_n;",
+    "  for (i = 0; i < n; i++) if (out_bytes[i] == bytes || out_bytes[i] == 0) { k = i; break; }",
+    "  if (k < 0) return;",
+    "  int fs = out_fs[k], bits = out_bits[k];",
+    "  mon_mix(gum_invocation_context_get_nth_argument(ic, 0), (char *) gum_invocation_context_get_nth_argument(ic, 1), bytes / fs, fs / (bits == 16 ? 2 : 4), bits);",
+    "}",
+    "",
+    /* AudioStreamInternalPlay::write(this, const void *buffer, int frames, long timeout): in audioserver only AAudio's
+       shared mixer calls it, with its own float buffer */
+    "void aa_enter(GumInvocationContext *ic) {",
+    "  out_writes++;",
+    "  if (!mon_on) return;",
+    "  void *self = gum_invocation_context_get_nth_argument(ic, 0);",
+    "  if (AAudioStream_getFormat(self) != 2) return;",   /* AAUDIO_FORMAT_PCM_FLOAT */
+    "  mon_mix(self, (char *) gum_invocation_context_get_nth_argument(ic, 1), (int) (gsize) gum_invocation_context_get_nth_argument(ic, 2), AAudioStream_getChannelCount(self), 0);",
     "}",
     "",
     /* AudioMixer::setParameter(this, int name, int target, int param, void *value):
@@ -287,14 +303,15 @@ var C_SRC = [
 ].join("\n");
 var CM = null;
 var SH = {};
-[["mon_buf", 32768 * 4], ["mon_w", 4], ["mon_r", 4], ["mon_on", 4], ["mon_gain", 4], ["out_n", 4], ["out_bytes", 64], ["out_fs", 64],
+[["mon_buf", 32768 * 4], ["mon_w", 4], ["mon_r", 4], ["mon_on", 4], ["mon_go", 4], ["mon_need", 4], ["mon_gain", 4], ["out_n", 4], ["out_bytes", 64], ["out_fs", 64],
  ["out_bits", 64], ["vol_n", 4], ["vol_tid", 256], ["vol_name", 256], ["vol_val", 256], ["out_writes", 4], ["vol_hits", 4], ["mon_owner", 8], ["mon_owner_at", 8]]
     .forEach(function (v) { SH[v[0]] = Memory.alloc(v[1]); });   // Memory.alloc is zeroed
 try {
     var syms = { gettid: Module.getGlobalExportByName("gettid") };
+    ["AAudioStream_getChannelCount", "AAudioStream_getFormat"].forEach(function (n) { syms[n] = Module.findGlobalExportByName(n) || syms.gettid; });   // stand-in: aa_enter isn't attached without them
     for (var sk in SH) syms[sk] = SH[sk];
     var cm = new CModule(C_SRC, syms);
-    CM = { cm: cm, out_enter: cm.out_enter, vol_enter: cm.vol_enter };
+    CM = { cm: cm, out_enter: cm.out_enter, aa_enter: cm.aa_enter, vol_enter: cm.vol_enter };
     for (var sk2 in SH) CM[sk2] = SH[sk2];
 } catch (e) { say("error: C hooks didn't compile, no feedback / app volume: " + e); }
 function cS32(sym, i, v) { CM[sym].add(i * 4).writeS32(v); }
@@ -366,6 +383,7 @@ function monPush(x, F, rate) {
     var w = CM.mon_w.readU32(), base = CM.mon_buf, first = Math.min(outN, 32768 - (w & 32767));
     base.add((w & 32767) * 4).writeByteArray(MSO.buffer.slice(0, first * 4));
     if (first < outN) base.writeByteArray(MSO.buffer.slice(first * 4, outN * 4));
+    CM.mon_need.writeU32(outN + 480);
     CM.mon_w.writeU32((w + outN) >>> 0);
 }
 
@@ -419,8 +437,11 @@ else Interceptor.attach(hal.at, {
     },
 });
 var halOut = CM ? findHal(/^_ZN7android16StreamOutHal(Hidl|Aidl)5writeEPKvmPm$/) : null;
-if (CM && !halOut) say("StreamOutHal*::write not found: no feedback");
 if (halOut) Interceptor.attach(halOut.at, { onEnter: CM.out_enter });
+var aaOut = CM && Module.findGlobalExportByName("AAudioStream_getChannelCount") && Module.findGlobalExportByName("AAudioStream_getFormat")
+    ? Module.findGlobalExportByName("_ZN6aaudio23AudioStreamInternalPlay5writeEPKvil") : null;
+if (aaOut) Interceptor.attach(aaOut, { onEnter: CM.aa_enter });
+if (CM && !halOut && !aaOut) say("no speaker output found: no feedback");
 var mixSet = null;
 try { mixSet = Process.getModuleByName("libaudioprocessing.so").findExportByName("_ZN7android10AudioMixer12setParameterEiiiPv"); } catch (e) { }
 if (CM && !mixSet) say("AudioMixer::setParameter not found: no per-app volume");
@@ -480,7 +501,7 @@ rpc.exports = {
                 if (m.on !== undefined) MONC.on = !!m.on;
                 if (m.vol !== undefined) MONC.vol = +m.vol;
                 if (m.sounds !== undefined) MONC.sounds = !!m.sounds;
-                if (CM) { CM.mon_gain.writeFloat(MONC.vol); CM.mon_r.writeU32(CM.mon_w.readU32()); CM.mon_on.writeS32(MONC.on ? 1 : 0); }
+                if (CM) { CM.mon_gain.writeFloat(MONC.vol); CM.mon_go.writeS32(0); CM.mon_r.writeU32(CM.mon_w.readU32()); CM.mon_on.writeS32(MONC.on ? 1 : 0); }
                 say("feedback " + (MONC.on ? "on, volume " + MONC.vol : "off"));
                 break;
             case "appvol":
@@ -495,4 +516,4 @@ rpc.exports = {
         }
     },
 };
-say("ready (" + (hal ? hal.where : "no mic hook") + (halOut ? ", speaker " + halOut.where.split(" ")[0] : "") + (mixSet ? ", mixer" : "") + ")");
+say("ready (" + (hal ? hal.where : "no mic hook") + (halOut ? ", speaker " + halOut.where.split(" ")[0] : "") + (aaOut ? ", AAudio mixer" : "") + (mixSet ? ", mixer" : "") + ")");

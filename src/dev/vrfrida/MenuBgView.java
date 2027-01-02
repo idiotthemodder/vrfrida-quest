@@ -71,6 +71,13 @@ final class MenuBgView extends View {
     }
 
     @Override protected void onDraw(Canvas cv) {
+        paint(cv);
+        // ~30 fps is plenty for a slow background, and leaves the CPU / battery to the game list (was every vsync)
+        if (src.animate() && AppBgView.frameMs > 0) postInvalidateDelayed(Math.max(AppBgView.frameMs, AppBgView.holdUntil - System.currentTimeMillis()));
+    }
+
+    /** one frame, without asking for the next: the glass backdrop draws this too */
+    void paint(Canvas cv) {
         MenuCfg cfg = src.cfg();
         Map<String, float[]> C = src.colors();
         float W = getWidth(), H = getHeight();
@@ -96,15 +103,18 @@ final class MenuBgView extends View {
             if (bg == 0) drawSpiral(cv, W, H, cfg, C, opacity, now);
             else {
                 List<Layer> set = bg < sets.size() ? sets.get(bg) : new ArrayList<>();
-                if (bg == look.bgNames.length - 1) set = patternSet(cfg);
+                if (bg == AppStyle.index(look.bgNames, "Character Pattern")) set = patternSet(cfg);
+                Bitmap wall = bg == AppStyle.index(look.bgNames, "Wallpaper") ? Wallpaper.load(cfg.str("wall")) : null;
+                if (wall != null) {
+                    paint.setAlpha((int) (Math.max(0, Math.min(1, cfg.num("bgStrength") * opacity)) * 255));
+                    Wallpaper.draw(cv, wall, W, H, 0, 0, 0, paint);
+                }
                 for (int i = 0; i < set.size(); i++) drawLayer(cv, W, H, set.get(i), i, cfg, C, opacity);
             }
         }
         cv.restore();
         paint.setShader(null);
         paint.setColorFilter(null);
-        // ~30 fps is plenty for a slow background, and leaves the CPU / battery to the game list (was every vsync)
-        if (src.animate() && AppBgView.frameMs > 0) postInvalidateDelayed(Math.max(AppBgView.frameMs, AppBgView.holdUntil - now));
     }
 
     List<Layer> patternSet(MenuCfg cfg) {

@@ -101,19 +101,25 @@ final class Glass {
             "  float bend = 1.0 - sqrt(max(0.0, 1.0 - u * u));\n" +
             "  float2 off = -n * bend * refr;\n" +
             "  float2 bp = origin + p;\n" +
-            "  float3 col = float3(bg.eval(bp + off * (1.0 + disp)).r, bg.eval(bp + off).g, bg.eval(bp + off * (1.0 - disp)).b);\n" +
+            "  float4 mid = bg.eval(bp + off);\n" +
+            "  float3 col = float3(bg.eval(bp + off * (1.0 + disp)).r, mid.g, bg.eval(bp + off * (1.0 - disp)).b);\n" +
+            "  float cover = mid.a;\n" +   // below 1 only with See-through on; colors are premultiplied
             "  float L = dot(col, float3(0.213, 0.715, 0.072));\n" +
-            "  col = clamp(mix(float3(L), col, 1.28), 0.0, 1.0);\n" +
-            "  col = mix(col, tint.rgb, tint.a);\n" +
+            "  col = clamp(mix(float3(L), col, 1.28), 0.0, cover);\n" +
+            "  col = mix(col, tint.rgb, tint.a); cover = mix(cover, 1.0, tint.a);\n" +
+            "  float white = smoothstep(0.55, 0.95, dot(col, float3(0.213, 0.715, 0.072)));\n" +
             "  float al = dot(n, light);\n" +
-            "  float rim = (1.0 - smoothstep(0.0, 1.6 * dens, e)) * (0.30 + 0.70 * pow(abs(al), 1.5)) * (al > 0.0 ? 1.0 : 0.6);\n" +
-            "  float band = u * u * u * 0.22 * (0.25 + 0.75 * max(al, 0.0));\n" +
-            "  col += float3(rim * 0.9 + band) * lightI;\n" +
-            "  col *= 1.0 - u * u * 0.22 * max(-al, 0.0) * lightI;\n" +
+            "  float rim = (1.0 - smoothstep(0.4 * dens, 2.2 * dens, e)) * (0.30 + 0.70 * pow(abs(al), 1.5)) * (al > 0.0 ? 1.0 : 0.6);\n" +
+            "  float band = u * u * u * 0.34 * (0.25 + 0.75 * max(al, 0.0)) + 0.07 * max(0.0, dot(c / h, light));\n" +   // + a sheen across the whole pane
+            "  float glint = (1.0 - smoothstep(0.0, 3.0 * dens, e)) * pow(max(al, 0.0), 12.0) * 0.7;\n" +
+            "  col *= 1.0 - u * u * 0.4 * max(-al, 0.0) * lightI;\n" +
+            "  col *= 1.0 - 0.22 * white * (1.0 - smoothstep(0.0, 2.0 * dens, e)) * lightI;\n" +   // a white rim is invisible on a light theme
+            "  col += float3(rim * 0.9 + band + glint) * lightI * (1.0 - 0.8 * white);\n" +
             "  if (ptr.z > 0.0) { float sr = min(160.0 * dens, max(size.x, size.y) * 0.6); float dd = length(p - ptr.xy);\n" +
             "    col += float3(0.18 * ptr.z * exp(-dd * dd / (2.0 * sr * sr * 0.25))); }\n" +
             "  float a = clamp(0.5 - sd, 0.0, 1.0);\n" +
-            "  return half4(half3(col * a), half(a));\n" +
+            "  col = clamp(col, 0.0, 1.0); cover = max(cover, max(col.r, max(col.g, col.b)));\n" +
+            "  return half4(half3(col * a), half(cover * a));\n" +
             "}\n";
 
     // the pointer, in window coordinates: panes light up around it (specular spot + brighter rim on that side)
@@ -234,7 +240,7 @@ final class Glass {
             float minH = Math.min(b.width(), b.height()) / 2f;
             float dep = Math.min(minH, density * (4 + 36 * depth));
             rs.setFloatUniform("depth", dep);
-            rs.setFloatUniform("refr", dep * 1.4f * refraction);
+            rs.setFloatUniform("refr", dep * 3f * refraction);
             rs.setFloatUniform("disp", 0.35f * dispersion);
             double an = Math.toRadians(lightAngle);
             rs.setFloatUniform("light", (float) Math.cos(an), (float) Math.sin(an));
@@ -300,9 +306,6 @@ final class Glass {
             if (wl != null) c.drawPath(edgePath, rimLight);
         }
 
-        /** c with its alpha scaled by f */
-        static int a(int c, float f) { return (c & 0x00FFFFFF) | (Math.round((c >>> 24) * f) << 24); }
-
         @Override public void getOutline(Outline o) {
             float rr = radii[0];
             boolean same = true;
@@ -315,6 +318,43 @@ final class Glass {
         @Override public void setColorFilter(ColorFilter cf) {}
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
+
+    /** a control's fill with the same light as the panes: its edge is bright facing the light, dim at the sides, half lit opposite */
+    static final class Fill extends android.graphics.drawable.GradientDrawable {
+        final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF r = new RectF();
+        final int ink;
+
+        Fill(int[] colors, int ink, float width) {
+            super(Orientation.TOP_BOTTOM, colors);
+            this.ink = ink;
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setStrokeWidth(width);
+        }
+
+        @Override protected void onBoundsChange(Rect b) {
+            super.onBoundsChange(b);
+            r.set(b);
+            r.inset(edge.getStrokeWidth() / 2, edge.getStrokeWidth() / 2);
+            double an = Math.toRadians(lightAngle);
+            float x = (float) Math.cos(an), y = (float) Math.sin(an);
+            LinearGradient g = new LinearGradient(x, y, -x, -y, new int[]{a(ink, 0.6f), a(ink, 0.12f), a(ink, 0.3f)}, new float[]{0, 0.55f, 1}, Shader.TileMode.CLAMP);
+            android.graphics.Matrix fit = new android.graphics.Matrix();   // stretched to the control, so a wide button keeps a lit top edge
+            fit.setScale(Math.max(1, b.width()) / 2f, Math.max(1, b.height()) / 2f);
+            fit.postTranslate(b.exactCenterX(), b.exactCenterY());
+            g.setLocalMatrix(fit);
+            edge.setShader(g);
+        }
+
+        @Override public void draw(Canvas c) {
+            super.draw(c);
+            float k = Math.min(getCornerRadius(), Math.min(r.width(), r.height()) / 2);
+            c.drawRoundRect(r, k, k, edge);
+        }
+    }
+
+    /** c with its alpha scaled by f */
+    static int a(int c, float f) { return (c & 0x00FFFFFF) | (Math.round((c >>> 24) * f) << 24); }
 
     static float[] radii(float r) { return new float[]{r, r, r, r, r, r, r, r}; }
 }

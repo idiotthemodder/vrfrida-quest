@@ -44,6 +44,8 @@ final class AppBgView extends View {
     }
 
     int onSurface, primaryContainer;
+    android.graphics.Bitmap wall;         // the picture of the "wallpaper" kind, null when there is none
+    MenuBgView over;                      // the synced menu background drawn on top of this view, null when it isn't picked
 
     void set(String kind, float strength, float speed, boolean animate, int surface, int primary, int secondary, int tertiary, int onSurface, int primaryContainer, boolean follow) {
         this.kind = kind; this.strength = strength; this.speed = speed; this.animate = animate;
@@ -75,10 +77,16 @@ final class AppBgView extends View {
             smallI = (smallI + 1) % smalls.length;
             android.graphics.Bitmap small = smalls[smallI];
             if (small == null || small.getWidth() != bw || small.getHeight() != bh) small = smalls[smallI] = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+            small.eraseColor(0);          // a see-through surface would pile up on the last frame
             smallC.setBitmap(small);
             smallC.save();
             smallC.scale(bw / w, bh / h);
             scene(smallC, w, h, t, ox, oy);
+            if (over != null) {
+                smallC.saveLayerAlpha(0, 0, w, h, Math.round(over.getAlpha() * 255));
+                over.paint(smallC);
+                smallC.restore();
+            }
             smallC.restore();
             smallC.setBitmap(null);
             Glass.blur(small);
@@ -87,7 +95,7 @@ final class AppBgView extends View {
             getLocationInWindow(Glass.bgLoc);
             Glass.frame();
         }
-        boolean moving = animate && frameMs > 0 && !kind.equals("off") && !kind.equals("menu");
+        boolean moving = animate && frameMs > 0 && !kind.equals("off") && (!kind.equals("menu") || Glass.on) && (!kind.equals("wallpaper") || follow);
         long wait = Math.max(frameMs > 0 ? frameMs : 33, holdUntil - System.currentTimeMillis());
         if ((moving || leaning) && isShown()) postInvalidateDelayed(wait);
     }
@@ -136,6 +144,12 @@ final class AppBgView extends View {
                 }
                 break;
             }
+            case "wallpaper":
+                if (wall == null) break;
+                p.setColor(alpha(0xFFFFFFFF, s * (surface >>> 24) / 255f));
+                p.setFilterBitmap(true);
+                Wallpaper.draw(c, wall, w, h, 15 * d, ox / 2, oy / 2, p);
+                break;
             case "stars": drawStars(c, w, h, t, ox, oy, 0.9f * s, d); break;
             case "spiral": {      // the menu's Spiral Rings feel: rings breathing out of a point
                 float cx = w * 0.6f + ox * 2, cy = h * 0.5f + oy * 2, step = 44 * d, max = 26 * step;

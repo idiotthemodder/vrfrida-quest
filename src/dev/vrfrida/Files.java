@@ -12,6 +12,24 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
 final class Files {
+    // ---- access to /sdcard: "all files" is Android 11+, older headsets (Quest 1) use the normal storage permission
+    static boolean allowed(android.content.Context c) {
+        return android.os.Build.VERSION.SDK_INT >= 30 ? android.os.Environment.isExternalStorageManager()
+                : c.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** the same with root, nothing to tap */
+    static void allowWithRoot(android.content.Context c) {
+        String p = c.getPackageName();
+        Root.sh(android.os.Build.VERSION.SDK_INT >= 30 ? "appops set --uid " + p + " MANAGE_EXTERNAL_STORAGE allow"
+                : "pm grant " + p + " android.permission.WRITE_EXTERNAL_STORAGE; pm grant " + p + " android.permission.READ_EXTERNAL_STORAGE");
+    }
+
+    static void ask(android.app.Activity a) {
+        if (android.os.Build.VERSION.SDK_INT >= 30) a.startActivity(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:" + a.getPackageName())));
+        else a.requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE, android.Manifest.permission.READ_EXTERNAL_STORAGE}, 0);
+    }
+
     static byte[] read(File f) throws Exception {
         try (InputStream in = new FileInputStream(f)) { return readAll(in); }
     }

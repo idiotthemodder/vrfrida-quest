@@ -36,10 +36,12 @@ final class Store {
         final List<String> games = new ArrayList<>();
         final List<FileRef> files = new ArrayList<>();
         int high, medium, low;
+        final Map<String, String[]> tested = new java.util.HashMap<>();   // game -> {versionCode, version name} it was last tried on
         long size() { long s = 0; for (FileRef f : files) s += f.size; return s; }
         boolean forGame(String pkg) { for (String g : games) if (g.equals("*") || g.equalsIgnoreCase(pkg)) return true; return false; }
     }
-    static final class Installed { String id, version, name; boolean trusted; final List<String> files = new ArrayList<>(); }
+    /** prev: the version before the last update, its files are in store/prev/<id>. hold: a version you went back from, never installed by itself */
+    static final class Installed { String id, version, name, updated = "", prev = "", prevUpdated = "", hold = ""; boolean trusted; final List<String> files = new ArrayList<>(); }
 
     final Context ctx;
     final Bridge.Log log;
@@ -82,6 +84,7 @@ final class Store {
                 JSONObject e = o.getJSONObject(id);
                 Installed i = new Installed();
                 i.id = id; i.version = e.optString("version"); i.name = e.optString("name", id); i.trusted = e.optBoolean("trusted");
+                i.updated = e.optString("updated"); i.prev = e.optString("prev"); i.prevUpdated = e.optString("prevUpdated"); i.hold = e.optString("hold");
                 JSONArray fs = e.optJSONArray("files");
                 if (fs != null) for (int k = 0; k < fs.length(); k++) i.files.add(fs.getString(k));
                 installed.put(id, i);
@@ -94,6 +97,7 @@ final class Store {
         for (Installed i : installed.values()) {
             JSONObject e = new JSONObject();
             e.put("version", i.version); e.put("name", i.name); e.put("trusted", i.trusted); e.put("files", new JSONArray(i.files));
+            e.put("updated", i.updated); e.put("prev", i.prev); e.put("prevUpdated", i.prevUpdated); e.put("hold", i.hold);
             o.put(i.id, e);
         }
         Files.write(new File(Paths.STORE, "installed.json"), o.toString(1).getBytes("UTF-8"));
@@ -158,6 +162,12 @@ final class Store {
                 if (!ok) { log.log("store: skipped " + p.id + " (bad file names in the index)"); continue; }
                 JSONObject s = e.optJSONObject("scan");
                 if (s != null) { p.high = s.optInt("high"); p.medium = s.optInt("medium"); p.low = s.optInt("low"); }
+                JSONObject td = e.optJSONObject("tested");
+                if (td != null) for (java.util.Iterator<String> it = td.keys(); it.hasNext(); ) {
+                    String pkg = it.next();
+                    JSONArray v = td.optJSONArray(pkg);
+                    if (v != null) p.tested.put(pkg, new String[]{v.optString(0), v.optString(1)});
+                }
                 out.add(p);
             }
             ref = at;
@@ -219,44 +229,108 @@ final class Store {
         try { return jsText(m); } catch (Exception e) { return ""; }
     }
 
+    static File prevDir(String id) { return new File(Paths.STORE, "prev/" + id); }
+
+    static void replace(File dst, byte[] data) throws Exception {
+        File tmp = new File(dst.getPath() + ".part");
+        Files.write(tmp, data);
+        if (!tmp.renameTo(dst)) { dst.delete(); if (!tmp.renameTo(dst)) throw new Exception("couldn't write " + dst); }
+    }
+
+    /** a .js from the headset as an untrusted plugin, so it goes through the same scan, conflict check and removal as a community one */
+    static Plugin fromFile(String name, byte[] code) throws Exception {
+        String text = new String(code, "UTF-8");
+        String[] top = text.split("\n", 41);
+        if (!Core.GAME_LINE.matcher(top.length > 40 ? text.substring(0, text.length() - top[40].length()) : text).find())
+            throw new Exception(name + " has no \"// game: <package>\" line at the top, so vrfrida can't tell which game it's for");
+        String slug = name.replaceAll("(?i)\\.js$", "").toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+        Plugin p = new Plugin();
+        p.id = FROM_FILE + (slug.isEmpty() ? "plugin" : slug.substring(0, Math.min(30, slug.length())));
+        p.name = name; p.author = p.desc = ""; p.updated = ""; p.version = sha256(code).substring(0, 12);
+        FileRef r = new FileRef();
+        r.name = "c-" + p.id + ".js"; r.path = ""; r.size = code.length;
+        p.files.add(r);
+        return p;
+    }
+    static final String FROM_FILE = "file-";
+
     /** background thread */
     synchronized void install(Plugin p, Map<String, byte[]> files) throws Exception {
         Paths.STORE_PLUGINS.mkdirs();
         // a file another store plugin owns can't be taken over
         for (Installed o : installed.values()) if (!o.id.equals(p.id))
             for (String n : files.keySet()) if (o.files.contains(n)) throw new Exception(n + " belongs to " + o.name + ", remove that first");
+        Installed old = installed.get(p.id);
+        boolean kept = old != null && !old.version.equals(p.version) && keep(old);
         for (Map.Entry<String, byte[]> e : files.entrySet()) {
             if (!nameAllowed(p, e.getKey())) throw new Exception("refusing file name " + e.getKey());
-            File tmp = new File(Paths.STORE_PLUGINS, e.getKey() + ".part");
-            Files.write(tmp, e.getValue());
-            File dst = new File(Paths.STORE_PLUGINS, e.getKey());
-            if (!tmp.renameTo(dst)) { dst.delete(); if (!tmp.renameTo(dst)) throw new Exception("couldn't write " + dst); }
+            replace(new File(Paths.STORE_PLUGINS, e.getKey()), e.getValue());
         }
-        Installed old = installed.get(p.id);
         if (old != null) for (String n : old.files) if (!files.containsKey(n)) new File(Paths.STORE_PLUGINS, n).delete();
         Installed i = new Installed();
         i.id = p.id; i.version = p.version; i.name = p.name; i.trusted = p.trusted; i.files.addAll(files.keySet());
+        i.updated = p.updated;
+        if (kept) { i.prev = old.version; i.prevUpdated = old.updated; }
+        else if (old != null && old.version.equals(p.version)) { i.prev = old.prev; i.prevUpdated = old.prevUpdated; }
         installed.put(p.id, i);
         saveInstalled();
         log.log("store: " + (old == null ? "installed " : "updated ") + p.name + (p.trusted ? "" : " (community, untrusted)") + ". It loads on the next Launch / Inject");
+    }
+
+    /** copies the installed files aside before an update. false = couldn't, which must not stop the update */
+    boolean keep(Installed i) {
+        File dir = prevDir(i.id);
+        Core.deleteTree(dir);
+        try {
+            for (String n : i.files) Files.write(new File(dir, n), Files.read(new File(Paths.STORE_PLUGINS, n)));
+            return !i.files.isEmpty();
+        } catch (Exception e) {
+            Core.deleteTree(dir);
+            log.log("store: couldn't keep the old version of " + i.name + ": " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** puts the version from before the last update back, and leaves out the one it replaces until a newer one is in the store */
+    synchronized void rollback(String id) throws Exception {
+        Installed i = installed.get(id);
+        String[] names = prevDir(id).list();
+        if (i == null || i.prev.isEmpty() || names == null || names.length == 0) throw new Exception("there's no older version kept");
+        for (String n : names) replace(new File(Paths.STORE_PLUGINS, n), Files.read(new File(prevDir(id), n)));
+        List<String> back = java.util.Arrays.asList(names);
+        for (String n : i.files) if (!back.contains(n)) new File(Paths.STORE_PLUGINS, n).delete();
+        i.files.clear(); i.files.addAll(back);
+        i.hold = i.version; i.version = i.prev; i.updated = i.prevUpdated;
+        i.prev = i.prevUpdated = "";
+        saveInstalled();
+        Core.deleteTree(prevDir(id));
+        log.log("store: " + i.name + " is back on the version before the update. It loads on the next Launch / Inject");
     }
 
     synchronized void remove(String id) throws Exception {
         Installed i = installed.remove(id);
         if (i == null) return;
         for (String n : i.files) new File(Paths.STORE_PLUGINS, n).delete();
+        Core.deleteTree(prevDir(id));
         saveInstalled();
         log.log("store: removed " + i.name);
     }
 
-    /** installed plugins whose index version differs */
+    /** installed plugins that aren't in the store: opened from a file, or taken out of it since */
+    synchronized List<Installed> notInIndex() {
+        List<Installed> out = new ArrayList<>();
+        for (Installed i : installed.values()) if (find(i.id) == null) out.add(i);
+        return out;
+    }
+
+    /** installed plugins whose index version differs, minus the ones you went back from */
     List<Plugin> updates(Boolean trusted) {
         List<Plugin> out = new ArrayList<>();
         List<Plugin> l = index;
         if (l == null) return out;
         for (Plugin p : l) {
             Installed i = installedOf(p.id);
-            if (i != null && !i.version.equals(p.version) && (trusted == null || p.trusted == trusted)) out.add(p);
+            if (i != null && !i.version.equals(p.version) && !i.hold.equals(p.version) && (trusted == null || p.trusted == trusted)) out.add(p);
         }
         return out;
     }
@@ -276,12 +350,17 @@ final class Store {
     // ---------------------------------------------------------------- upload
     /** background thread: returns the upload id, throws with the server's reason */
     static String submit(String name, String game, String desc, String author, String updates, String code) throws Exception {
-        if (uploadUrl().isEmpty()) throw new Exception("no upload server set in this build");
         JSONObject b = new JSONObject();
         b.put("name", name); b.put("game", game); b.put("desc", desc); b.put("author", author); b.put("code", code);
         if (updates != null && !updates.isEmpty()) b.put("updates", updates);
+        return post("/v1/store/submit", b).getString("id");
+    }
+
+    /** background thread: the server's answer, throws with its reason */
+    static JSONObject post(String path, JSONObject b) throws Exception {
+        if (uploadUrl().isEmpty()) throw new Exception("no upload server set in this build");
         byte[] body = b.toString().getBytes("UTF-8");
-        HttpURLConnection c = Updater.open(uploadUrl() + "/v1/store/submit");
+        HttpURLConnection c = Updater.open(uploadUrl() + path);
         c.setRequestMethod("POST");
         c.setDoOutput(true);
         c.setRequestProperty("Content-Type", "application/json");
@@ -291,8 +370,8 @@ final class Store {
         InputStream in = code2 < 400 ? c.getInputStream() : c.getErrorStream();
         String resp = in == null ? "" : new String(Files.readAll(in), "UTF-8");
         JSONObject r;
-        try { r = new JSONObject(resp); } catch (Exception e) { throw new Exception("server answered " + code2); }
+        try { r = new JSONObject(resp); } catch (Exception e) { throw new java.io.IOException("server answered " + code2); }   // not our Worker's own answer: worth another try
         if (!r.optBoolean("ok")) throw new Exception(r.optString("err", "server answered " + code2));
-        return r.getString("id");
+        return r;
     }
 }

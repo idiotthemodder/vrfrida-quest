@@ -39,8 +39,10 @@ final class QuestTools {
             + "[ \"$(settings get global private_dns_mode)\" = hostname ] || $t -w -A vrf_meta -p tcp --dport 853 -j REJECT\n"
             + "$t -w -C OUTPUT -j vrf_meta 2>/dev/null || $t -w -I OUTPUT -j vrf_meta || exit 1; done";
 
+    // with the service stopped, Meta's apps queue their events in memory forever (2.5 GB after 12 h) unless this property tells them to drop them
+    static final String TELE_DROP = "setprop persist.telemetry.drop_all_client_events ";
     static final String TELE = "for s in telemetry crashtelemetry wifitelemetry crashuploader oculus-hardware-telemetry-1-0; do [ -n \"$(getprop init.svc.$s)\" ] && ";
-    static final String TELE_ON = TELE + "stop $s; done\npm disable-user --user 0 com.oculus.bugreportuploader 2>&1", TELE_OFF = TELE + "start $s; done\npm enable com.oculus.bugreportuploader 2>&1";
+    static final String TELE_ON = TELE_DROP + "true\n" + TELE + "stop $s; done\npm disable-user --user 0 com.oculus.bugreportuploader 2>&1", TELE_OFF = TELE_DROP + "false\n" + TELE + "start $s; done\npm enable com.oculus.bugreportuploader 2>&1";
 
     // pwm, not the thermal cooling device: the kernel resets that one within a second
     static final String FAN = "c=; for h in /sys/class/hwmon/hwmon*; do [ \"$(cat $h/name)\" = pwmfan ] && [ -w $h/pwm ] && c=$h/pwm; done\n";
@@ -59,6 +61,10 @@ final class QuestTools {
                 + "f=/dev/block/by-name/$p$s; [ -e $f ] || continue; blockdev --set" + (on ? "ro" : "rw") + " $f && n=$((n + 1)); done; done\necho \"$n partitions " + (on ? "locked" : "unlocked") + "\"; [ $n -gt 0 ]";
     }
 
+    static void askModule(MainActivity a, String zip) {
+        a.confirm("Install " + zip.substring(zip.lastIndexOf('/') + 1) + "?", "Modules run as root at every boot. A bad one can stop the headset from starting, so only install ones you trust.", "Install",
+                () -> { a.goTab(MainActivity.TAB_TOOLS); a.tool("install module", installModule(zip)); });
+    }
     static String installModule(String zip) {
         return "f=" + Root.q(zip) + "\nif [ -x /data/adb/ksud ]; then /data/adb/ksud module install \"$f\"; elif [ -x /data/adb/apd ]; then /data/adb/apd module install \"$f\"; else magisk --install-module \"$f\"; fi 2>&1";
     }
@@ -147,7 +153,7 @@ final class QuestTools {
             d.addView(a.row(v[1], a.combo(new String[]{"On", "Off", "Remove"}, at, i -> a.tool(id, "cd " + dir + " && rm -f disable remove" + (i == 1 ? " && touch disable" : i == 2 ? " && touch remove" : "") + " && echo applies next time modules load"))));
         }
         if (files(d, "Install module", "zip", zip, s -> zip = s))
-            d.addView(a.button("Install this module", false, v -> a.confirm("Install " + zip.substring(zip.lastIndexOf('/') + 1) + "?", "Modules run as root at every boot. A bad one can stop the headset from starting, so only install ones you trust.", "Install", () -> a.tool("install module", installModule(zip))), false));
+            d.addView(a.button("Install this module", false, v -> askModule(a, zip), false));
 
         d.addView(a.section("Apps"));
         if (files(d, "Install APK", "apk", apk, s -> apk = s)) d.addView(a.button("Install this APK", false, v -> a.tool("install apk", installApk(apk)), false));

@@ -26,32 +26,32 @@ final class Stats {
         p.edit().putInt("st_inj_" + pkg, p.getInt("st_inj_" + pkg, 0) + 1).apply();
     }
 
-    /** called from the status poll (background thread) with each game's state */
-    static void poll(Context c, String pkg, boolean running, boolean injected, boolean root, Bridge.Log log) {
+    /** called from the status poll (background thread) with each game's state. true = it just crashed */
+    static boolean poll(Context c, String pkg, boolean running, boolean injected, boolean root, Bridge.Log log) {
         long now = System.currentTimeMillis();
         Long since = loadedSince.get(pkg);
         if (injected) {
-            if (since == null) { loadedSince.put(pkg, now); return; }
+            if (since == null) { loadedSince.put(pkg, now); return false; }
             if (since > 0 && now - since > GOOD_AFTER_MS) {
                 String fp = Bridge.savedFingerprint(pkg);
                 if (!fp.isEmpty()) sp(c).edit().putString("st_good_" + pkg, fp).putLong("st_goodAt_" + pkg, now).apply();
                 loadedSince.put(pkg, -since);   // negative = already recorded this session
             }
-            return;
+            return false;
         }
-        if (since == null) return;
+        if (since == null) return false;
         loadedSince.remove(pkg);
-        if (running || !root) return;                 // still open (menu unloaded) or no way to read tombstones
+        if (running || !root) return false;                 // still open (menu unloaded) or no way to read tombstones
         // the game is gone: a crash only if a tombstone for it was written after the menu loaded (closing it leaves none)
         long t = Math.abs(since) / 1000;
         String q = Root.q(">>> " + pkg + " <<<");
         Root.Result r = Root.sh("cd /data/tombstones 2>/dev/null && for f in $(ls -t | grep -E '^tombstone_[0-9]+$' | head -5); do"
                 + " [ \"$(stat -c %Y \"$f\")\" -ge " + t + " ] && grep -q -F " + q + " \"$f\" && { echo hit; break; }; done");
-        if (r.out.contains("hit")) {
-            SharedPreferences p = sp(c);
-            p.edit().putInt("st_crash_" + pkg, p.getInt("st_crash_" + pkg, 0) + 1).apply();
-            log.log(pkg + " crashed with the menu loaded (tombstone written), counted in its launch stats");
-        }
+        if (!r.out.contains("hit")) return false;
+        SharedPreferences p = sp(c);
+        p.edit().putInt("st_crash_" + pkg, p.getInt("st_crash_" + pkg, 0) + 1).apply();
+        log.log(pkg + " crashed with the menu loaded (tombstone written), counted in its launch stats");
+        return true;
     }
 
     static String line(Context c, String pkg) {

@@ -15,9 +15,9 @@ final class AppStyle {
     // ---------------------------------------------------------------- choices (value ids + labels shown in the UI)
     // colors come from the in-game menu: "menu" follows the synced menu theme (its Material You seed / mode too),
     // the rest pin one of the menu's Material themes (same ids + seeds as THEME_REGISTRY in UniversalMenu.ts)
-    static final String[] THEMES = {"menu", "materialyou", "m3meta", "m3violet", "m3rose", "m3emerald", "m3sunset", "m3ocean", "m3crimson", "m3gold", "m3mono"};
-    static final String[] THEME_LABELS = {"Follow menu", "Material You", "Meta blue", "Violet", "Rose", "Emerald", "Sunset", "Ocean", "Crimson", "Gold", "Mono"};
-    static final int[] THEME_SEEDS = {0, 0, 0xFF0866FF, 0xFF8B5CF6, 0xFFF43F86, 0xFF10B981, 0xFFFF7A1A, 0xFF06B6D4, 0xFFE11D48, 0xFFEAB308, 0xFF808080};
+    static final String[] THEMES = {"menu", "materialyou", "m3meta", "m3violet", "m3rose", "m3emerald", "m3sunset", "m3ocean", "m3crimson", "m3gold", "m3mono", "wallpaper"};
+    static final String[] THEME_LABELS = {"Follow menu", "Material You", "Meta blue", "Violet", "Rose", "Emerald", "Sunset", "Ocean", "Crimson", "Gold", "Mono", "Wallpaper"};
+    static final int[] THEME_SEEDS = {0, 0, 0xFF0866FF, 0xFF8B5CF6, 0xFFF43F86, 0xFF10B981, 0xFFFF7A1A, 0xFF06B6D4, 0xFFE11D48, 0xFFEAB308, 0xFF808080, 0};
 
     static final String[] MODES = {"menu", "dark", "amoled", "light"};
     static final String[] MODE_LABELS = {"Like the menu", "Dark", "AMOLED black", "Light"};
@@ -52,8 +52,8 @@ final class AppStyle {
         return t;
     }
 
-    static final String[] BGS = {"material", "off", "ribbons", "stars", "aurora", "blobs", "particles", "waves", "spiral", "grid", "menu"};
-    static final String[] BG_LABELS = {"Material shapes (new)", "Off (flat)", "Aurora", "Stars", "Glow", "Blobs", "Particles", "Waves", "Spiral", "Synthwave grid", "Synced menu background"};
+    static final String[] BGS = {"material", "off", "ribbons", "stars", "aurora", "blobs", "particles", "waves", "spiral", "grid", "wallpaper", "menu"};
+    static final String[] BG_LABELS = {"Material shapes (new)", "Off (flat)", "Aurora", "Stars", "Glow", "Blobs", "Particles", "Waves", "Spiral", "Synthwave grid", "Wallpaper (your picture)", "Synced menu background"};
 
     static final String[] PACKS = {"material", "soft", "glass", "wood", "minimal", "scifi", "bubble", "retro"};
     static final String[] PACK_LABELS = {"Material (new)", "Soft (marimba)", "Glass (bells)", "Wood (plucked)", "Minimal (quiet taps)", "Sci-fi", "Bubble", "Retro (8-bit)"};
@@ -86,6 +86,8 @@ final class AppStyle {
     float glassDispersion() { return (float) clamp(o.optDouble("glassDispersion", 0.4), 0, 1); }
     float glassLightAngle() { return (float) clamp(o.optDouble("glassLightAngle", 225), 0, 360); }
     float glassLight() { return (float) clamp(o.optDouble("glassLight", 0.7), 0, 1); }
+    /** how much of whatever is behind the app's window shows through its background, 0 = solid */
+    float seeThrough() { return (float) clamp(o.optDouble("seeThrough", 0), 0, 1); }
     float bounce() { return (float) clamp(o.optDouble("bounce", 0.6), 0, 1); }
     float density() { return (float) clamp(o.optDouble("density", 1), 0.6, 1.6); }
     boolean swIcons() { return o.optBoolean("swIcons", true); }
@@ -93,9 +95,17 @@ final class AppStyle {
     String nav() { return pick(NAV, "nav", "left"); }
     boolean navLabels() { return o.optBoolean("navLabels", true); }
     float uiScale() { return (float) clamp(o.optDouble("uiScale", 1), 0.7, 1.5); }
+    boolean fitWindow() { return o.optBoolean("fitWindow", false); }
+    /** the window's size next to the one the app opens with (AndroidManifest: 1480 x 920 dp) */
+    static float fit = 1f;
+    static float fitFor(int wDp, int hDp) { return (float) clamp(Math.min(wDp / 1480.0, hDp / 920.0), 0.6, 2); }
+    /** what every size is multiplied with: UI size, and the window's size when Scale with window is on */
+    float scale() { return uiScale() * (fitWindow() ? fit : 1f); }
     float corners() { return (float) clamp(o.optDouble("corners", 1), 0, 2.5); }
     String font() { return pick(FONTS, "font", "sans-serif"); }
     String bg() { return pick(BGS, "appBg", "material"); }
+    /** "wallpapers/<file>", empty = none picked */
+    String wall() { return o.optString("wall", ""); }
     float bgStrength() { return (float) clamp(o.optDouble("bgStrength", 0.55), 0, 1); }
     float bgSpeed() { return (float) clamp(o.optDouble("bgSpeed", 1), 0.1, 3); }
     boolean bgAnimate() { return o.optBoolean("animate", true); }
@@ -167,6 +177,7 @@ final class AppStyle {
         Map<String, Integer> s;
         if (t.equals("m3mono")) s = mono(dark);
         else if (t.equals("materialyou")) s = M3.fromSeed(M3.tone(hue, chroma + 10, 55), dark, 5);
+        else if (t.equals("wallpaper")) s = M3.fromSeed(o.optInt("wallSeed", M3.META_BLUE), dark, 5);
         else s = M3.fromSeed(THEME_SEEDS[index(THEMES, t)], dark, 5);
         if (mode == 1) amoled(s);
         return s;

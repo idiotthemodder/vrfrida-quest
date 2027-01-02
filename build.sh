@@ -45,26 +45,9 @@ if old in s:
 else:
     sys.exit("build.sh: could not patch assemblies getter in bundled bridge (toolkit layout changed)")
 PY
-# Unity 6 (e.g. Brick Tag 2): no get_unityVersion icall and no version string near "il2cpp" in libil2cpp, so the
-# bridge throws "couldn't determine the Unity version". libunity.so keeps it as e.g. "6000.3.6f1": read it there.
-python3 - "$OUT/assets/frida-il2cpp-bridge.js" <<'PY'
-import sys
-p = sys.argv[1]; s = open(p).read()
-old = '        raise("couldn\'t determine the Unity version, please specify it manually");'
-new = '''        for (const range of Process.findModuleByName("libunity.so")?.enumerateRanges("r--") ?? []) {
-            for (const { address } of Memory.scanSync(range.base, range.size, "36 30 30 30 2e")) {
-                const v = address.readCString(16);
-                if (v != null && /^6\\d{3}\\.\\d{1,2}\\.\\d{1,2}[abcfp]\\d+$/.test(v)) return v;
-            }
-        }
-''' + old
-if s.count(old) == 1:
-    open(p, "w").write(s.replace(old, new, 1)); print("   patched bundled bridge: Unity 6 version from libunity.so")
-else:
-    sys.exit("build.sh: could not patch unity version fallback in bundled bridge (toolkit layout changed)")
-PY
 # native calls propagate faults instead of Frida stealing them (stolen ART faults crash the next GC, see the script)
 python3 patch_bridge_faults.py "$OUT/assets/frida-il2cpp-bridge.js"
+cp "$MODS/il2cpp_layouts.txt" "$OUT/assets/il2cpp_layouts.txt"   # for games that strip the il2cpp names (Bridge.layoutMap)
 cp assets/appsafety_spoof.js "$OUT/assets/appsafety_spoof.js"
 # agent for com.oculus.vrshell (hides the Quest cursor over vrfrida), bundles frida-java-bridge
 [ -d shellagent/node_modules/frida-java-bridge ] || (cd shellagent && npm install --no-audit --no-fund --silent)

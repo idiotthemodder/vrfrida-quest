@@ -109,6 +109,18 @@ final class Core {
         }
     }
 
+    /**
+     * plugins made in the game's menu (Save As Plugin) are copied into the app's folder first: they show up in the Plugins tab,
+     * and an older copy there can't replace a newer one. Same name but another game or not made in a menu: left alone.
+     */
+    static final String MADE_BACK = "for f in DST/*.js; do\n" +
+            "  t=DIR/${f##*/}\n" +
+            "  case \"$(sed -n 2p \"$f\" 2>/dev/null)\" in '// made in the menu'*) ;; *) continue;; esac\n" +
+            "  [ \"$f\" -nt \"$t\" ] && ! cmp -s \"$f\" \"$t\" || continue\n" +
+            "  [ ! -f \"$t\" ] || [ \"$(head -n 2 \"$t\")\" = \"$(head -n 2 \"$f\")\" ] || continue\n" +
+            "  mkdir -p DIR && cp -f \"$f\" \"$t\" && echo \"  ${f##*/} was made in the game's menu, it's in the Plugins tab now\"\n" +
+            "done\n";
+
     /** push plugins, sounds, patterns into the game's files/imgui_plugins (one root shell for all of it) */
     void syncGameFiles(String pkg, boolean sounds, boolean patterns, java.util.Set<String> disabled) {
         List<File> plugins = pluginsFor(pkg, log, disabled);
@@ -116,7 +128,7 @@ final class Core {
         List<File> files = new ArrayList<>(plugins);
         for (String d : DATA_FILES) { File f = new File(Paths.PLUGINS, d); if (f.isFile()) files.add(f); }
         String dst = Paths.gameFiles(pkg);
-        StringBuilder sh = new StringBuilder();
+        StringBuilder sh = new StringBuilder(MADE_BACK.replace("DST", Root.q(dst)).replace("DIR", Root.q(Paths.PLUGINS.getPath())));
         copyLines(sh, files, dst, null);
         // plugins turned off for this game: take out copies pushed earlier, or the menu would still load them
         if (disabled != null) for (String n : disabled) sh.append("rm -f ").append(Root.q(dst + "/" + n)).append('\n');
@@ -139,6 +151,8 @@ final class Core {
                 if (f.isFile() && (l.endsWith(".png") || l.endsWith(".jpg") || l.endsWith(".jpeg"))) imgs.add(f);
             }
             if (!imgs.isEmpty()) { nPatterns = imgs.size(); copyLines(sh, imgs, dst + "/patterns", new String[]{".png", ".jpg", ".jpeg"}); }
+            List<File> walls = Wallpaper.files();
+            if (!walls.isEmpty()) copyLines(sh, walls, dst + "/wallpapers", null);      // nothing pruned: vrfrida.py puts its own there
         }
         // the root shell leaves the copies owned by root: hand them to the game so the menu can rewrite its settings / plugin files
         sh.append("u=$(stat -c %u /data/data/").append(Root.q(pkg)).append(") && chown -R $u:$u ").append(Root.q(dst)).append('\n');
@@ -278,7 +292,7 @@ final class Core {
         if (useSdcardMenu(ctx)) { menu = new String(Files.read(Paths.MENU), StandardCharsets.UTF_8); from = Paths.MENU.getPath(); }
         else { menu = Files.readAsset(ctx, "menu.js"); from = "the copy bundled in the app"; }
         log.log("menu: " + from);
-        String b = new String(Files.read(bridge), StandardCharsets.UTF_8);
+        String b = Bridge.source(bridge);
         StringBuilder sb = new StringBuilder(b.length() + menu.length() + 1024);
         sb.append("// built by the vrfrida quest app for ").append(pkg).append('\n');
         // per-game anti-tamper cloak: bridges/<pkg>/cloak.js, when present, runs FIRST so it can neuter
@@ -495,15 +509,51 @@ final class Core {
             "  var r=new NativeFunction(f,'int',['pointer','int','pointer'])(buf,1,n);\n" +
             "  return (r===0 && n.readS32()>0) ? buf.readPointer() : null;\n" +
             "}\n" +
+            // ByNameModding (often linked in and stripped) starts from its il2cpp_init hook. If the game already ran
+            // il2cpp_init, we call it again once the lib hooked it, with Runtime::Init (the call inside il2cpp_init,
+            // after setlocale) stubbed for that one call: the lib starts, the runtime is never initialized twice.
+            // il2cpp_init itself stays untouched: Dobby can't hook over a Frida patch
+            "var il=Process.findModuleByName('libil2cpp.so'), init=null, rtInit=null, initBytes=null, lateDone=false;\n" +
+            "if(il){\n" +
+            "  var corlib=il.findExportByName('il2cpp_get_corlib');\n" +
+            "  var ran=!!corlib && !new NativeFunction(corlib,'pointer',[])().isNull();\n" +
+            "  console.log('[libs] libil2cpp.so already loaded, il2cpp_init '+(ran?'already ran':'not run yet'));\n" +
+            "  init=ran ? il.findExportByName('il2cpp_init') : null;\n" +
+            "  for(var q=init, i=0; q && i<24; i++){\n" +
+            "    var ins=Instruction.parse(q);\n" +
+            "    if(ins.mnemonic==='ret') break;\n" +
+            "    if(ins.mnemonic==='bl' || ins.mnemonic==='b'){ var t=ptr(ins.operands[0].value); if(Instruction.parse(t).toString().indexOf('adrp x16')!==0){ rtInit=t; break; } }\n" +   // skip setlocale's PLT stub
+            "    q=ins.next;\n" +
+            "  }\n" +
+            "  if(init && !rtInit){ console.log('[libs] Runtime::Init not found in il2cpp_init, late start off'); init=null; }\n" +
+            "  if(init) initBytes=new Uint8Array(init.readByteArray(16));\n" +
+            "} else console.log('[libs] libil2cpp.so not loaded yet');\n" +
+            // Module.load puts the lib in the default linker namespace, the game's libs are in its classloader one: a
+            // dlopen of libil2cpp.so from the lib would load a 2nd, unused copy (BNM then hooks that). So the lib's
+            // dlopen of anything the game already loaded goes through the linker with a caller inside that module
+            // shortcut: only dlopen, not android_dlopen_ext; add it if a mod lib uses that
+            "var ldOpen=Module.findGlobalExportByName('__loader_dlopen'), keep=[];\n" +
+            "function redirectDlopen(m){\n" +
+            "  if(!ldOpen){ console.log('[libs] no __loader_dlopen, dlopen not redirected'); return; }\n" +
+            "  var lo=new NativeFunction(ldOpen,'pointer',['pointer','int','pointer']);\n" +
+            "  var ro=new NativeFunction(Module.findGlobalExportByName('dlopen'),'pointer',['pointer','int']);\n" +
+            "  var cb=new NativeCallback(function(path,flags){\n" +
+            "    var s=path.isNull() ? '' : path.readCString(), base=s.split('/').pop();\n" +
+            "    var g=base ? Process.findModuleByName(base) : null;\n" +
+            "    if(g){ console.log('[libs] dlopen '+s+' -> the game\\'s copy'); return lo(path,flags,g.base); }\n" +
+            "    return ro(path,flags);\n" +
+            "  },'pointer',['pointer','int']);\n" +
+            "  keep.push(cb);\n" +
+            "  m.enumerateImports().forEach(function(i){ if(i.name==='dlopen' && i.slot){ Memory.protect(i.slot,Process.pointerSize,'rw-'); i.slot.writePointer(cb); } });\n" +
+            "}\n" +
             "L.forEach(function(p){\n" +
             "  var m;\n" +
             "  try{ m=Module.load(p); console.log('[libs] loaded '+p); }\n" +
             "  catch(e){ console.log('[libs] FAILED '+p+': '+e); return; }\n" +
-            "  var il=Process.findModuleByName('libil2cpp.so');\n" +
-            "  console.log('[libs] libil2cpp.so '+(il?'already loaded':'not loaded yet'));\n" +
-            // ByNameModding: if the game's il2cpp_init already ran, BNM only starts with its late-init hook on
+            "  redirectDlopen(m);\n" +
+            // unstripped BNM: its own late-init hook
             "  var late=m.findExportByName('_ZN3BNM7Loading17AllowLateInitHookEv');\n" +
-            "  if(late){ try{ new NativeFunction(late,'void',[])(); console.log('[libs] BNM late init hook allowed'); }catch(e){ console.log('[libs] AllowLateInitHook failed: '+e); } }\n" +
+            "  if(late){ try{ new NativeFunction(late,'void',[])(); lateDone=true; console.log('[libs] BNM late init hook allowed'); }catch(e){ console.log('[libs] AllowLateInitHook failed: '+e); } }\n" +
             "  var onload=m.findExportByName('JNI_OnLoad');\n" +
             "  if(!onload) return;\n" +
             "  var vm=getVm();\n" +
@@ -516,7 +566,21 @@ final class Core {
             "  try{ var v=new NativeFunction(onload,'int',['pointer','pointer'])(vm,NULL); console.log('[libs] JNI_OnLoad -> 0x'+(v>>>0).toString(16)); }\n" +
             "  catch(e){ console.log('[libs] JNI_OnLoad crashed: '+e); }\n" +
             "  detach(vm);\n" +
-            "});\n";
+            "});\n" +
+            "if(init && !lateDone){\n" +
+            "  var now=new Uint8Array(init.readByteArray(16)), hooked=false;\n" +
+            "  for(var i=0;i<16;i++) if(now[i]!==initBytes[i]) hooked=true;\n" +
+            "  if(!hooked) console.log('[libs] nothing hooked il2cpp_init, not calling it');\n" +
+            "  else {\n" +
+            "    var dom=new NativeFunction(il.findExportByName('il2cpp_domain_get'),'pointer',[])();\n" +
+            "    var th=new NativeFunction(il.findExportByName('il2cpp_thread_attach'),'pointer',['pointer'])(dom);\n" +
+            "    Interceptor.replace(rtInit,new NativeCallback(function(){ return 1; },'int',['pointer'])); Interceptor.flush();\n" +
+            "    try{ new NativeFunction(init,'int',['pointer'])(Memory.allocUtf8String('IL2CPP Root Domain')); console.log('[libs] il2cpp_init called again: lib started late'); }\n" +
+            "    catch(e){ console.log('[libs] late il2cpp_init crashed: '+e); }\n" +
+            "    Interceptor.revert(rtInit); Interceptor.flush();\n" +
+            "    new NativeFunction(il.findExportByName('il2cpp_thread_detach'),'void',['pointer'])(th);\n" +
+            "  }\n" +
+            "}\n";
 
     static List<File> libs(String pkg) {
         List<File> out = new ArrayList<>();

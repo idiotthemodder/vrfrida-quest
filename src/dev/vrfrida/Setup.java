@@ -9,7 +9,6 @@ import android.graphics.RadialGradient;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
-import android.os.Environment;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -106,7 +105,7 @@ final class Setup extends FrameLayout {
         rootChecking = true;
         a.bg.execute(() -> {
             boolean ok = Root.available();
-            if (ok && !files()) Root.sh("appops set --uid " + a.getPackageName() + " MANAGE_EXTERNAL_STORAGE allow");
+            if (ok && !files()) Files.allowWithRoot(a);
             a.ui.post(() -> {
                 rootChecking = false; rootChecked = true;
                 if (ok != a.rootOk) started = false;   // startup does different things with root
@@ -117,7 +116,7 @@ final class Setup extends FrameLayout {
         });
     }
 
-    static boolean files() { return Environment.isExternalStorageManager(); }
+    boolean files() { return Files.allowed(a); }
 
     /** back in the app: root may have been allowed in the root app just now */
     void resumed() {
@@ -134,7 +133,7 @@ final class Setup extends FrameLayout {
     }
 
     String sig() {
-        return step + "|" + a.S + a.st.theme() + a.st.mode() + a.st.uiScale() + "|" + rootChecking + rootChecked + a.rootOk + files() + a.noRoot.canInstall()
+        return step + "|" + a.S + a.st.theme() + a.st.mode() + a.st.scale() + "|" + rootChecking + rootChecked + a.rootOk + files() + a.noRoot.canInstall()
                 + "|" + a.scanDone + a.games.size() + (a.sel == null ? "" : a.sel.ai.packageName);
     }
 
@@ -198,8 +197,8 @@ final class Setup extends FrameLayout {
 
     void head(LinearLayout to, String title, String sub) {
         TextView t = a.type(title, "headlineLarge", a.m3("onSurface")), s = a.type(sub, "bodyLarge", a.m3("onSurfaceVariant"));
-        t.setTextSize(40 * a.st.uiScale());
-        s.setTextSize(18 * a.st.uiScale());
+        t.setTextSize(40 * a.st.scale());
+        s.setTextSize(18 * a.st.scale());
         s.setPadding(0, a.dp(8), 0, a.dp(20));
         to.addView(t);
         to.addView(s);
@@ -221,7 +220,7 @@ final class Setup extends FrameLayout {
 
     TextView big(String label, OnClickListener l) {
         TextView b = a.button(label, true, l, false);
-        b.setTextSize(16 * a.st.uiScale());
+        b.setTextSize(16 * a.st.scale());
         b.setMinHeight(a.dp(56));
         b.setPadding(a.dp(32), a.dp(14), a.dp(32), a.dp(14));
         b.setBackground(a.ripple(a.rr(a.m3("primary"), 28), a.m3("onPrimary")));
@@ -231,10 +230,10 @@ final class Setup extends FrameLayout {
 
     void welcome(LinearLayout foot) {
         TextView t = a.type("Welcome to vrfrida", "headlineLarge", a.m3("onSurface")), s = a.type("Puts a mod menu inside your Quest games. Let's get your headset ready, it takes about a minute.", "bodyLarge", a.m3("onSurfaceVariant"));
-        t.setTextSize(52 * a.st.uiScale());
+        t.setTextSize(52 * a.st.scale());
         t.setGravity(Gravity.CENTER);
         s.setGravity(Gravity.CENTER);
-        s.setTextSize(18 * a.st.uiScale());
+        s.setTextSize(18 * a.st.scale());
         s.setMaxWidth(a.dp(560));
         s.setPadding(0, a.dp(10), 0, a.dp(8));
         box.addView(t);
@@ -260,7 +259,7 @@ final class Setup extends FrameLayout {
             }));
         }
         body.addView(status("Files", f ? "Allowed. Plugins, sounds and logs go in /sdcard/vrfrida." : "Needed for the menu, plugins and logs in /sdcard/vrfrida.", f ? 1 : 2, "Allow",
-                v -> open(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)));
+                v -> { try { Files.ask(a); } catch (Exception e) { a.log("couldn't open the settings page: " + e.getMessage()); a.snack("This headset has no page for that setting", null, null); } }));
         if (rootChecked && !rootChecking && !a.rootOk) {
             boolean i = a.noRoot.canInstall();
             body.addView(status("Installing apps", i ? "Allowed. Patched games can be installed." : "Needed to install a game after patching it.", i ? 1 : 2, "Allow",

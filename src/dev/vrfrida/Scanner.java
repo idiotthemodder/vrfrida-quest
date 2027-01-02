@@ -83,7 +83,7 @@ final class Scanner {
         }
         int longest = 0;
         for (String l : lines) longest = Math.max(longest, l.length());
-        if (longest > 5000) {
+        if (longest > 4000) {
             Finding f = new Finding();
             f.id = "long-line"; f.sev = "medium"; f.label = "Has a " + longest + "-character line (minified / packed code)";
             f.why = "Minified code is very hard to review. Ask for the readable source.";

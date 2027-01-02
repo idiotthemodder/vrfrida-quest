@@ -29,10 +29,12 @@ final class Sounds {
         return false;
     }
 
-    /** sounds/*  plus  sounds/<package>/* */
+    /** sounds/*  plus  sounds/<package>/*  plus downloaded sound packs */
     static List<File> sources(String pkg) {
         List<File> out = new ArrayList<>();
-        for (File dir : new File[]{Paths.SOUNDS, new File(Paths.SOUNDS, pkg)}) {
+        List<File> dirs = new ArrayList<>(Arrays.asList(Paths.SOUNDS, new File(Paths.SOUNDS, pkg)));
+        dirs.addAll(SoundPacks.dirs());
+        for (File dir : dirs) {
             File[] fs = dir.listFiles();
             if (fs == null) continue;
             Arrays.sort(fs);
@@ -96,7 +98,9 @@ final class Sounds {
 
     static void copy(File a, File b) throws Exception { Files.write(b, Files.read(a)); }
 
-    static void convert(File src, File dst) throws Exception {
+    static void convert(File src, File dst) throws Exception { convert(src, dst, maxSec); }
+
+    static void convert(File src, File dst, int maxSec) throws Exception {
         MediaExtractor ex = new MediaExtractor();
         ex.setDataSource(src.getPath());
         int track = -1;
@@ -196,7 +200,7 @@ final class Sounds {
         try (RandomAccessFile r = new RandomAccessFile(tmp, "rw")) {
             r.seek(0); r.write(hdr);
             // cut short: fade the last 60 ms out so it doesn't end on a click
-            if (maxSec > 0 && written >= limitOf()) {
+            if (maxSec > 0 && written >= (long) maxSec * RATE) {
                 int n = (int) Math.min(written, RATE * 60L / 1000);
                 byte[] b = new byte[n * 2];
                 r.seek(44 + (written - n) * 2); r.readFully(b);
@@ -207,8 +211,6 @@ final class Sounds {
         }
         if (!tmp.renameTo(dst)) throw new Exception("couldn't write " + dst);
     }
-
-    static long limitOf() { return maxSec > 0 ? (long) maxSec * RATE : Long.MAX_VALUE; }
 
     private static void writeSample(java.io.OutputStream o, float v) throws java.io.IOException {
         int s = Math.max(-32768, Math.min(32767, Math.round(v * 32767f)));

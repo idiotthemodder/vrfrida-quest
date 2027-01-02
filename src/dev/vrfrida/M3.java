@@ -71,6 +71,27 @@ final class M3 {
     static double contrast(int a, int b) { double x = luminance(a), y = luminance(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); }
     static int onColor(int bg) { return contrast(bg, 0xFFFFFFFF) >= contrast(bg, 0xFF101114) ? 0xFFFFFFFF : 0xFF101114; }
 
+    /** seed color of a picture (picSeedFrom in UniversalMenu.ts): colorful pixels in 24 hue buckets, the average of the biggest. 0 = only gray / dark */
+    static int seedOf(int[] px) {
+        float[] w = new float[24];
+        float[][] sum = new float[24][3];
+        int best = 0;
+        for (int p : px) {
+            float r = ((p >> 16) & 255) / 255f, g = ((p >> 8) & 255) / 255f, b = (p & 255) / 255f;
+            float mx = Math.max(r, Math.max(g, b)), d = mx - Math.min(r, Math.min(g, b));
+            if (mx <= 0.1f || d / mx < 0.2f) continue;
+            float h = mx == r ? (g - b) / d : mx == g ? (b - r) / d + 2 : (r - g) / d + 4;
+            int k = Math.min(23, (int) ((h < 0 ? h + 6 : h) * 4));
+            w[k] += d;
+            sum[k][0] += r * d; sum[k][1] += g * d; sum[k][2] += b * d;
+        }
+        for (int k = 1; k < 24; k++) if (w[k] > w[best]) best = k;
+        if (w[best] == 0) return 0;
+        float[] c = sum[best];
+        float mx = Math.max(c[0], Math.max(c[1], c[2]));
+        return 0xFF000000 | Math.round(c[0] / mx * 255) << 16 | Math.round(c[1] / mx * 255) << 8 | Math.round(c[2] / mx * 255);
+    }
+
     // ---------------------------------------------------------------- schemes
     /** standard M3 tonal scheme from a seed */
     static Map<String, Integer> fromSeed(int seed, boolean dark, double neutralChroma) {

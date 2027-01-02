@@ -11,7 +11,7 @@ import java.util.List;
  * The same class holds the app's own look (theme + background) in SharedPreferences.
  */
 final class MenuCfg {
-    enum Kind { BOOL, INT, FLOAT, CHOICE, THEME, PATFILE, WRIST }
+    enum Kind { BOOL, INT, FLOAT, CHOICE, THEME, PATFILE, WALL, WRIST }
 
     static final class Field {
         final String section, key, leaf, label, desc; final Kind kind; final double min, max; final int decimals; final boolean top;
@@ -58,6 +58,8 @@ final class MenuCfg {
         f.add(new Field(B, "spin", "Spiral Spin", Kind.INT, -120, 120, 0, null, false));
         f.add(new Field(B, "bgStrength", "Background Strength", Kind.FLOAT, 0.15, 1, 2, null, false));
         f.add(new Field(B, "bgSpeed", "Animation Speed", Kind.FLOAT, 0.2, 3, 2, null, false));
+        f.add(new Field(B, "wall", "Wallpaper Picture", Kind.WALL, 0, 0, 0, null, false));
+        f.add(new Field(B, "wallMatch", "Match Colors To Picture", Kind.BOOL, 0, 0, 0, "picking a wallpaper also sets the menu's colors", false));
         f.add(new Field(B, "patFile", "Pattern Image", Kind.PATFILE, 0, 0, 0, null, false));
         f.add(new Field(B, "patScale", "Pattern Size", Kind.FLOAT, 0.1, 1.2, 2, null, false));
         f.add(new Field(B, "patSX", "Pattern Scroll X", Kind.FLOAT, -0.1, 0.1, 3, null, false));
@@ -162,7 +164,8 @@ final class MenuCfg {
             case "spin": return d.optInt("SPIRAL_SPIN", 30);
             case "bgStrength": return 0.6;
             case "bgSpeed": return 1.0;
-            case "patFile": return "";
+            case "patFile": case "wall": return "";
+            case "wallMatch": return true;
             case "patScale": return 0.35;
             case "patSX": return 0.02;
             case "patSY": return 0.012;
@@ -200,7 +203,7 @@ final class MenuCfg {
         if (f.key.equals("bg") && obj(f).has("bg") && obj(f).optInt("bgv", 0) != 2) {
             // a settings.json from before the weather backgrounds: 0-2 kept, Character Pattern moved, the removed ones show as Sky
             int o = (int) v;
-            v = o <= 2 ? o : o == 11 ? look.bgNames.length - 1 : 1;
+            v = o <= 2 ? o : o == 11 ? AppStyle.index(look.bgNames, "Character Pattern") : 1;
         }
         return v;
     }

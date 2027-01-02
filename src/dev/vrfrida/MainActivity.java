@@ -56,11 +56,11 @@ import java.util.concurrent.Executors;
 /** the app, drawn to look like UniversalMenu (same themes, backgrounds and widgets) */
 public class MainActivity extends Activity {
     // pages (what `tab` holds); the nav shows GROUPS, a group with several pages gets sub tabs in the title bar
-    static final String[] TABS = {"Library", "Plugins", "Store", "In-game menu", "App log", "Device info", "Logcat", "Sounds", "Tools", "This app", "Updates", "Voice changer", "Feedback", "Audio"};
-    static final int TAB_TOOLS = 8, TAB_CUSTOMIZE = 9, TAB_UPDATES = 10, TAB_VOICE = 11, TAB_FEEDBACK = 12, TAB_AUDIO = 13;
+    static final String[] TABS = {"Library", "Plugins", "Store", "In-game menu", "App log", "Device info", "Logcat", "Sounds", "Tools", "This app", "Updates", "Voice changer", "Feedback", "Audio", "Sound packs"};
+    static final int TAB_TOOLS = 8, TAB_CUSTOMIZE = 9, TAB_UPDATES = 10, TAB_VOICE = 11, TAB_FEEDBACK = 12, TAB_AUDIO = 13, TAB_PACKS = 14;
     static final String[] GROUPS = {"Games", "Store", "Look", "Logs", "Soundboard", "Tools", "Updates"};
     static final String[] GROUP_ICONS = {"games", "store", "palette", "article", "mic", "terminal", "sync"};
-    static final int[][] GROUP_PAGES = {{0, 1}, {2}, {3, TAB_CUSTOMIZE}, {4, 6}, {7, TAB_VOICE, TAB_FEEDBACK, TAB_AUDIO}, {TAB_TOOLS, 5}, {TAB_UPDATES}};
+    static final int[][] GROUP_PAGES = {{0, 1}, {2}, {3, TAB_CUSTOMIZE}, {4, 6}, {7, TAB_PACKS, TAB_VOICE, TAB_FEEDBACK, TAB_AUDIO}, {TAB_TOOLS, 5}, {TAB_UPDATES}};
     final int[] groupLast = {0, 2, 3, 4, 7, TAB_TOOLS, TAB_UPDATES};   // the page each group opens on (the last one used)
 
     static int group(int page) {
@@ -142,6 +142,7 @@ public class MainActivity extends Activity {
         Sounds.maxSec = dev.vrfrida.Settings.prefs(this).getInt("soundMaxSec", 0);
         updater = new Updater(this, this::log);
         store = new Store(this, this::log);
+        packs = new SoundPacks(store);
         noRoot = new NoRoot(this, this::log, () -> { setBusy(false); bg.execute(() -> { scanGames(); if (rootOk) core.syncLibWatcher(); }); });
         look = new MenuLook(this);
         appLook = MenuCfg.parse(look, dev.vrfrida.Settings.prefs(this).getString("applook", "{}"));
@@ -159,10 +160,13 @@ public class MainActivity extends Activity {
             appLookChanged(false);
         }
         sfx = new UiSfx(this);
-        builtDpi = getResources().getConfiguration().densityDpi;
+        android.content.res.Configuration c0 = getResources().getConfiguration();
+        builtDpi = c0.densityDpi;
+        AppStyle.fit = AppStyle.fitFor(c0.screenWidthDp, c0.screenHeightDp);
         uxpKey = uxpSignature();
         buildHost();
         rebuild();
+        if (b == null && getIntent() != null) openFile(getIntent());
         if (firstRun) { configureSfx(true); showSetup(false); return; }   // setup runs startup() itself
         if (b == null && !st.boot().equals("off")) showBoot(true);
         else configureSfx(false);
@@ -214,16 +218,19 @@ public class MainActivity extends Activity {
             log(err.isEmpty() ? "SELinux rules for frida-inject added, enforcing is fine" : "couldn't add SELinux rules, injecting may need Permissive (Device tab): " + err);
         }
         if (rootOk) { String err = Updater.lastRootInstallError(); if (err != null) log("the last update didn't install: " + err); }
+        // the mic hook outlives the app: pick it up again, or the voice changer / feedback it still runs can't be turned off
+        if (rootOk) io.execute(() -> { if (sysMic.running() || hasBinds()) { micStart(); ui.post(this::rebuild); } });
+        ui.post(this::syncBinds);
         autoCheckUpdate();   // after the root check: with root a found update installs by itself
         if (!rootOk) {
             log("no root: no-root mode. Pick a game and use Patch + install (puts Frida Gadget into the game, no root needed)");
             ui.post(this::rebuild);
         }
-        if (!Environment.isExternalStorageManager()) {
-            if (rootOk) Root.sh("appops set --uid " + getPackageName() + " MANAGE_EXTERNAL_STORAGE allow");
-            if (!Environment.isExternalStorageManager()) {
+        if (!Files.allowed(this)) {
+            if (rootOk) Files.allowWithRoot(this);
+            if (!Files.allowed(this)) {
                 log(rootOk ? "couldn't grant all-files access with root, opening the settings page for it" : "allow all-files access for vrfrida (for /sdcard/vrfrida), then open the app again");
-                ui.post(() -> startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))));
+                ui.post(() -> Files.ask(this));
                 return;
             }
         }
@@ -238,6 +245,166 @@ public class MainActivity extends Activity {
         if (rootOk) { String r = Root.sh(QuestTools.RESUME).out; if (!r.isEmpty()) log(r); }
         if (rootOk) ui.post(this::syncQuestPointer);
         scanGames();
+        new Thread(this::updateNotes).start();   // asks GitHub: a slow network must not hold up the start
+        ui.post(() -> { started = true; Intent i = openIntent; openIntent = null; if (i != null) openFile(i); });
+    }
+
+    // ---------------------------------------------------------------- anonymous usage ping (opt-in)
+    static final String[] HEARD = {"A friend", "Discord", "Facebook", "YouTube", "TikTok", "Reddit", "GitHub", "Web search", "Somewhere else"};
+
+    /** background thread. After an update: what changed, once. The stats popups wait for it, so only one shows at a time */
+    void updateNotes() {
+        SharedPreferences p = dev.vrfrida.Settings.prefs(this);
+        long have = updater.installedVersion();
+        if (p.getLong("notesSeenV", 0) != have) {
+            java.util.List<Updater.Release> all = null;
+            boolean fresh = false;
+            try {
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                fresh = pi.firstInstallTime == pi.lastUpdateTime;
+            } catch (Exception ignored) {}
+            if (!fresh) all = updater.history(Updater.repo(this), 15);
+            if (fresh || all != null) p.edit().putLong("notesSeenV", have).apply();   // offline: next time
+            if (all != null) for (Updater.Release r : all) if (r.version == have && !r.notes.isEmpty()) {
+                ui.post(() -> {
+                    M3Dialog d = newsDialog("What's new in vrfrida " + r.tag, notesText(r.notes)).positive("OK", null);
+                    d.setOnDismissListener(x -> maybeTelemetry());
+                    d.show();
+                });
+                return;
+            }
+        }
+        maybeTelemetry();
+    }
+
+    /** asks for consent once. After that the switch on the Updates page decides: off = no ping and no popups */
+    void maybeTelemetry() {
+        SharedPreferences p = dev.vrfrida.Settings.prefs(this);
+        if (!p.contains("usageStats")) { ui.post(this::askTelemetry); return; }
+        if (!Telemetry.enabled(this)) return;
+        pingStats();
+        if (!p.contains("heardFrom")) ui.post(this::askHeard);
+    }
+
+    void pingStats() { io.execute(() -> Telemetry.ping(this, rootOk, updater.installedVersion(), BuildInfo.BETA)); }
+
+    void askTelemetry() {
+        new M3Dialog()
+                .title("Count anonymous users?")
+                .message("vrfrida can send one anonymous ping so the dev can see how many people use it, on which headsets and versions.\n\n"
+                        + "It sends: a random id (not tied to you or your device), the vrfrida version, your headset model and Android version, whether you have root, how many games you've injected, and where you heard about vrfrida if you answer that. No account, no names, not which games. Once a day.\n\n"
+                        + "You can turn it off any time on the Updates page.")
+                .positive("Send", (d, w) -> setTelemetry(true))
+                .negative("No thanks", (d, w) -> setTelemetry(false))
+                .show();
+    }
+
+    void setTelemetry(boolean on) {
+        dev.vrfrida.Settings.prefs(this).edit().putInt("usageStats", on ? 1 : 0).apply();
+        if (on) maybeTelemetry();
+    }
+
+    /** only with stats on, and only once, whatever they press */
+    void askHeard() {
+        dev.vrfrida.Settings.prefs(this).edit().putString("heardFrom", "").apply();
+        String title = "Where did you hear about vrfrida?";
+        new M3Dialog().title(title)
+                .message("Want to say? Your answer goes into the anonymous stats you have turned on.")
+                .positive("Sure", (d, w) -> {
+                    LinearLayout list = vbox();
+                    M3Dialog pick = new M3Dialog().title(title).view(list).negative("Never mind", null);
+                    for (String h : HEARD) list.addView(button(h, false, v -> {
+                        pick.dismiss();
+                        dev.vrfrida.Settings.prefs(this).edit().putString("heardFrom", h).putLong("usageLast", 0).apply();   // 0: send it now, not tomorrow
+                        pingStats();
+                        snack("Thanks!", null, null);
+                    }, false), lpm(-1, -2, 0, 3));
+                    pick.show();
+                })
+                .negative("No thanks", null)
+                .neutral("Turn stats off", (d, w) -> setTelemetry(false))
+                .show();
+    }
+
+    // ---------------------------------------------------------------- open with vrfrida
+    boolean started;          // startup() finished: root is known and the games are listed
+    Intent openIntent;        // came in before that
+
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); openFile(i); }
+
+    /** a file opened or shared from another app. Any app can send one, so nothing happens before a yes */
+    void openFile(Intent i) {
+        boolean send = Intent.ACTION_SEND.equals(i.getAction());
+        if (!send && !Intent.ACTION_VIEW.equals(i.getAction()) || (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        Uri u = send ? i.getParcelableExtra(Intent.EXTRA_STREAM) : i.getData();
+        if (u == null || !"content".equals(u.getScheme())) return;     // a file:// path could point into vrfrida's own data
+        if (!started) { openIntent = i; return; }
+        io.execute(() -> {
+            String n = displayName(u);
+            if (n == null) n = u.getLastPathSegment() == null ? "" : u.getLastPathSegment();
+            String name = n.replaceAll("[^\\p{L}\\p{N}._ ()-]+", "_").replaceFirst("^[.\\- ]+", ""), low = name.toLowerCase(Locale.US);
+            try {
+                if (low.endsWith(".js")) openPlugin(u, name);
+                else if (low.endsWith(".apk")) openApk(copyIn(u, name));
+                else if (low.endsWith(".zip")) openModule(copyIn(u, name));
+                else if (Sounds.isAudio(name)) ui.post(() -> confirm("Add this sound?", name + " goes into the soundboard of every game.", "Add", () -> io.execute(() -> {
+                    try { log("added sound " + core.importSound(u, name).getName()); pushSoundsNow(); snack("Added " + name, null, null); }
+                    catch (Exception e) { openFailed(name, e.getMessage()); }
+                    ui.post(this::rebuild);
+                })));
+                else throw new Exception("vrfrida opens plugins (.js), sounds, .apk and module .zip files");
+            } catch (Exception e) { openFailed(name, e.getMessage()); }
+        });
+    }
+
+    void openFailed(String name, String why) { log("couldn't open " + name + ": " + why); snack("Couldn't open " + name + ": " + why, "View log", () -> goTab(4)); }
+
+    /** root can't read another app's content:// file, so it's copied first. Only the last one is kept */
+    File copyIn(Uri u, String name) throws Exception {
+        File dir = getExternalFilesDir("open"), f = new File(dir, name);
+        Core.deleteTree(dir);
+        dir.mkdirs();
+        try (java.io.InputStream in = getContentResolver().openInputStream(u); java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+            if (in == null) throw new Exception("couldn't read the file");
+            byte[] b = new byte[1 << 16];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+        } catch (Exception e) { f.delete(); throw e; }
+        return f;
+    }
+
+    void openPlugin(Uri u, String name) throws Exception {
+        java.io.ByteArrayOutputStream code = new java.io.ByteArrayOutputStream();
+        try (java.io.InputStream in = getContentResolver().openInputStream(u)) {
+            if (in == null) throw new Exception("couldn't read the file");
+            byte[] b = new byte[1 << 16];
+            for (int n; (n = in.read(b)) > 0; ) { code.write(b, 0, n); if (code.size() > Store.MAX_FILE) throw new Exception("over " + (Store.MAX_FILE >> 20) + " MB, too big for a plugin"); }
+        }
+        Store.Plugin p = Store.fromFile(name, code.toByteArray());
+        Map<String, byte[]> files = new java.util.LinkedHashMap<>();
+        files.put(p.files.get(0).name, code.toByteArray());
+        String text = Store.jsText(files), old = store.installedText(p.id);
+        if (text.equals(old)) { snack(name + " is already installed", null, null); return; }
+        ui.post(() -> { goTab(2); untrustedDialog(p, files, text, old); });
+    }
+
+    void openApk(File f) throws Exception {
+        android.content.pm.PackageManager pm = getPackageManager();
+        android.content.pm.PackageInfo pi = pm.getPackageArchiveInfo(f.getPath(), 0);
+        if (pi == null) throw new Exception("it isn't a working apk");
+        pi.applicationInfo.sourceDir = pi.applicationInfo.publicSourceDir = f.getPath();   // or the label can't be read
+        String have = installedVer(pi.packageName), label = pi.applicationInfo.loadLabel(pm).toString();
+        ui.post(() -> confirm("Install " + label + "?", pi.packageName + "\n" + (have == null ? "version " + pi.versionName : "you have " + have + ", this is " + pi.versionName)
+                + "\n\nOnly install apps from people you trust.", "Install", () -> {
+            if (rootOk) { goTab(TAB_TOOLS); tool("install " + label, QuestTools.installApk(f.getPath())); }
+            else if (!noRoot.canInstall()) { log("allow \"Install unknown apps\" for vrfrida, then open the apk again"); noRoot.openInstallPermission(); }
+            else { goTab(4); bg.execute(() -> noRoot.commit(pi.packageName, List.of(f))); }
+        }));
+    }
+
+    void openModule(File f) throws Exception {
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(f)) { if (z.getEntry("module.prop") == null) throw new Exception("it isn't a root module (no module.prop in it)"); }
+        if (!rootOk) throw new Exception("installing a module needs root");
+        ui.post(() -> QuestTools.askModule(this, f.getPath()));
     }
 
     /**
@@ -340,7 +507,10 @@ public class MainActivity extends Activity {
             g.running = st.running.contains(g.ai.packageName);
             g.injected = st.injected.contains(g.ai.packageName);
             g.bridge = Bridge.stateCached(g.ai, g.fp);
-            if (rootOk) try { Stats.poll(this, g.ai.packageName, g.running, g.injected, true, this::log); } catch (Exception e) { log("launch stats: " + e.getMessage()); }
+            if (rootOk) try {
+                if (Stats.poll(this, g.ai.packageName, g.running, g.injected, true, this::log))
+                    snack(g.label + " crashed", "What happened", () -> { select(g); goTab(6); readCrashes(); });
+            } catch (Exception e) { log("launch stats: " + e.getMessage()); }
         }
         status = snapshot.size() + " games  ·  " + syncInfo();
         StringBuilder sig = new StringBuilder(status);
@@ -589,15 +759,20 @@ public class MainActivity extends Activity {
         catch (Exception e) { log("no file picker on this headset: put the .so in " + Core.libsDir(libPickPkg) + " by hand"); }
     }
 
+    /** null if the file's app doesn't say */
+    String displayName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     void onLibPicked(int res, Intent data) {
         String pkg = libPickPkg;
         if (res != RESULT_OK || data == null || data.getData() == null || pkg == null) return;
         Uri uri = data.getData();
         io.execute(() -> {
-            String name = null;
-            try (android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-                if (c != null && c.moveToFirst()) name = c.getString(0);
-            } catch (Exception ignored) {}
+            String name = displayName(uri);
             try {
                 File f = core.importLib(pkg, uri, name);
                 log("added " + f.getName() + " for " + pkg + ": " + (rootOk ? "it loads when the game starts" : "Patch + install puts it into the game"));
@@ -616,31 +791,34 @@ public class MainActivity extends Activity {
     /** vrfrida has all-files access, so it lists the headset's audio itself (Quest's system picker often shows nothing) */
     void pickSounds() {
         io.execute(() -> {
-            List<File> found = new ArrayList<>();
-            File sd = Environment.getExternalStorageDirectory();
-            if (Environment.isExternalStorageManager()) {
-                File[] top = sd.listFiles();
-                if (top != null) for (File d : top) {
-                    String n = d.getName();
-                    // skip Android/ (other apps' data), our own folders and hidden ones
-                    if (n.startsWith(".") || n.equals("Android") || n.equals("vrfrida")) continue;
-                    if (d.isFile()) { if (Sounds.isAudio(n)) found.add(d); }
-                    else findAudio(d, 4, found);
-                }
-            }
-            found.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-            ui.post(() -> showSoundList(found, sd));
+            List<File> found = onHeadset(Sounds::isAudio);
+            ui.post(() -> showSoundList(found, Environment.getExternalStorageDirectory()));
         });
     }
 
-    static void findAudio(File dir, int depth, List<File> out) {
+    /** files on the headset whose name fits, newest first (io thread) */
+    List<File> onHeadset(java.util.function.Predicate<String> want) {
+        List<File> found = new ArrayList<>();
+        File[] top = Files.allowed(this) ? Environment.getExternalStorageDirectory().listFiles() : null;
+        if (top != null) for (File d : top) {
+            String n = d.getName();
+            // skip Android/ (other apps' data), our own folders and hidden ones
+            if (n.startsWith(".") || n.equals("Android") || n.equals("vrfrida")) continue;
+            if (d.isFile()) { if (want.test(n)) found.add(d); }
+            else findFiles(d, 4, want, found);
+        }
+        found.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        return found;
+    }
+
+    static void findFiles(File dir, int depth, java.util.function.Predicate<String> want, List<File> out) {
         if (depth < 0 || out.size() >= 500) return;
         File[] fs = dir.listFiles();
         if (fs == null) return;
         for (File f : fs) {
             if (f.getName().startsWith(".")) continue;
-            if (f.isDirectory()) findAudio(f, depth - 1, out);
-            else if (Sounds.isAudio(f.getName())) out.add(f);
+            if (f.isDirectory()) findFiles(f, depth - 1, want, out);
+            else if (want.test(f.getName())) out.add(f);
         }
     }
 
@@ -695,10 +873,7 @@ public class MainActivity extends Activity {
         io.execute(() -> {
             int added = 0;
             for (Uri uri : uris) {
-                String name = null;
-                try (android.database.Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-                    if (c != null && c.moveToFirst()) name = c.getString(0);
-                } catch (Exception ignored) {}
+                String name = displayName(uri);
                 try { File f = core.importSound(uri, name); log("added sound " + f.getName()); added++; }
                 catch (Exception e) { log("couldn't add " + (name == null ? "that file" : name) + ": " + e.getMessage()); }
             }
@@ -720,6 +895,79 @@ public class MainActivity extends Activity {
         core.pushSoundsToAll(pkgs, rootOk);
     }
 
+    // ---------------------------------------------------------------- wallpapers
+    /** every picture on the headset as a grid, earlier wallpapers first. use (ui thread) gets "wallpapers/<file>" and its seed color, 0 = a gray picture */
+    void pickWallpaper(java.util.function.BiConsumer<String, Integer> use) {
+        io.execute(() -> {
+            List<File> found = Wallpaper.files();
+            found.addAll(onHeadset(Wallpaper::isImage));
+            ui.post(() -> showPictures(found, f -> io.execute(() -> {
+                try {
+                    String rel = "wallpapers/" + Wallpaper.usable(f).getName();
+                    Bitmap b = Wallpaper.load(rel);
+                    if (b == null) throw new Exception("couldn't read the picture");
+                    int seed = Wallpaper.seed(b);
+                    ui.post(() -> use.accept(rel, seed));
+                } catch (Exception e) {
+                    log("couldn't use " + f.getName() + " as a wallpaper: " + e.getMessage());
+                    ui.post(() -> sfx.play("error"));
+                }
+            })));
+        });
+    }
+
+    void showPictures(List<File> found, java.util.function.Consumer<File> pick) {
+        M3Dialog b = new M3Dialog().title("Choose a picture");
+        if (found.isEmpty()) {
+            b.message(Files.allowed(this) ? "No pictures found on the headset (png / jpg / webp).\n\nPut one in the Download or Pictures folder (browser download, SideQuest, USB), or take a screenshot."
+                    : "vrfrida needs the \"All files access\" permission to look for pictures.").negative("Close", null).show();
+            return;
+        }
+        ExecutorService thumbs = Executors.newFixedThreadPool(2);
+        android.util.LruCache<File, Bitmap> made = new android.util.LruCache<>(80);
+        android.widget.GridView grid = new android.widget.GridView(this);
+        grid.setNumColumns(4);
+        grid.setHorizontalSpacing(dp(8));
+        grid.setVerticalSpacing(dp(8));
+        grid.setSelector(new ColorDrawable(0));
+        grid.setAdapter(new android.widget.BaseAdapter() {
+            @Override public int getCount() { return found.size(); }
+            @Override public Object getItem(int i) { return found.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View old, ViewGroup parent) {
+                ImageView v = old != null ? (ImageView) old : new ImageView(MainActivity.this);
+                File f = found.get(i);
+                if (old == null) {
+                    v.setLayoutParams(new android.widget.AbsListView.LayoutParams(-1, dp(116)));
+                    v.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    v.setBackground(rr(m3("surfaceContainerHighest"), 14));
+                    v.setForeground(ripple(rr(0, 14), m3("onSurface")));
+                    v.setClipToOutline(true);
+                }
+                v.setTag(f);
+                v.setContentDescription(f.getName());
+                v.setOnClickListener(x -> { b.dismiss(); pick.accept(f); });
+                Bitmap t = made.get(f);
+                v.setImageBitmap(t);
+                if (t == null && !thumbs.isShutdown()) thumbs.execute(() -> {
+                    if (v.getTag() != f) return;      // scrolled away
+                    try {
+                        Bitmap n = android.media.ThumbnailUtils.createImageThumbnail(f, new android.util.Size(320, 320), null);
+                        made.put(f, n);
+                        ui.post(() -> { if (v.getTag() == f) v.setImageBitmap(n); });
+                    } catch (Exception ignored) {}      // a broken picture stays an empty tile
+                });
+                return v;
+            }
+        });
+        b.view(grid).negative("Cancel", null);
+        b.size(dp(760), dp(720));
+        b.setOnDismissListener(d -> thumbs.shutdownNow());
+        b.show();
+    }
+
+    static String wallName(String rel) { return rel.isEmpty() ? "Choose picture" : rel.replaceFirst("^.*/", "").replaceFirst("\\.[^.]+$", ""); }
+
     // ---------------------------------------------------------------- sound manager (play / rename / delete)
     android.media.MediaPlayer preview;
 
@@ -740,10 +988,19 @@ public class MainActivity extends Activity {
         } catch (Exception e) { log("can't play " + f.getName() + ": " + e.getMessage()); stopPreview(); }
     }
 
+    /** your own sounds and the ones from sound packs */
     static List<File> soundFiles() {
+        List<File> dirs = new ArrayList<>(SoundPacks.dirs());
+        dirs.add(Paths.SOUNDS);
+        return soundsIn(dirs);
+    }
+
+    static List<File> soundsIn(List<File> dirs) {
         List<File> out = new ArrayList<>();
-        File[] fs = Paths.SOUNDS.listFiles();
-        if (fs != null) for (File f : fs) if (f.isFile() && Sounds.isAudio(f.getName())) out.add(f);
+        for (File d : dirs) {
+            File[] fs = d.listFiles();
+            if (fs != null) for (File f : fs) if (f.isFile() && Sounds.isAudio(f.getName())) out.add(f);
+        }
         out.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
         return out;
     }
@@ -848,14 +1105,16 @@ public class MainActivity extends Activity {
         dlg.size(dp(900), dp(700));
     }
 
-    void whatsNewDialog(String news) {
+    void whatsNewDialog(String news) { newsDialog("What's new in your plugins", news).positive("OK", null).show(); }
+
+    M3Dialog newsDialog(String title, CharSequence news) {
         TextView t = text(news, 14, col("Text"));
         t.setPadding(dp(20), dp(12), dp(20), dp(12));
         ScrollView sv = new ScrollView(this);
         sv.addView(t);
-        M3Dialog dlg = new M3Dialog().title("What's new in your plugins").view(sv).positive("OK", null);
-        dlg.show();
+        M3Dialog dlg = new M3Dialog().title(title).view(sv);
         dlg.size(dp(900), -2);
+        return dlg;
     }
 
     void renameSound(File f, Runnable after) {
@@ -869,18 +1128,18 @@ public class MainActivity extends Activity {
                     File to = new File(f.getParentFile(), n + ext);
                     if (to.exists()) { log(to.getName() + " already exists"); return; }
                     stopPreview();
-                    if (f.renameTo(to)) log("renamed " + name + " -> " + to.getName()); else log("couldn't rename " + name);
+                    if (f.renameTo(to)) {
+                        log("renamed " + name + " -> " + to.getName());
+                        SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
+                        String bind = pr.getString(BIND + f.getPath(), null);
+                        if (bind != null) pr.edit().remove(BIND + f.getPath()).putString(BIND + to.getPath(), bind).apply();
+                    } else log("couldn't rename " + name);
                     after.run();
                 })
                 .negative("Cancel", null).show();
     }
 
-    static int soundCount() {
-        File[] fs = Paths.SOUNDS.listFiles();
-        int n = 0;
-        if (fs != null) for (File f : fs) if (f.isFile() && Sounds.isAudio(f.getName())) n++;
-        return n;
-    }
+    static int soundCount() { return soundFiles().size(); }
 
     void removeLib(File f) {
         io.execute(() -> {
@@ -1043,18 +1302,26 @@ public class MainActivity extends Activity {
 
     int builtDpi;
 
-    /** display scale changed while open: every size was worked out from the old one */
+    final Runnable refit = this::rebuild;
+
+    /** display scale or window size changed while open: every size was worked out from the old one */
     @Override public void onConfigurationChanged(android.content.res.Configuration c) {
         super.onConfigurationChanged(c);
-        if (c.densityDpi == builtDpi) return;
+        float fit = AppStyle.fitFor(c.screenWidthDp, c.screenHeightDp);
+        boolean dpi = c.densityDpi != builtDpi, resized = Math.abs(fit - AppStyle.fit) > 0.02f;
+        if (dpi || resized) AppStyle.fit = fit;
         builtDpi = c.densityDpi;
-        styleChanged(true);
+        if (dpi) { styleChanged(true); return; }
+        if (!resized || !st.fitWindow()) return;
+        ui.removeCallbacks(refit);
+        ui.postDelayed(refit, 150);      // dragging the corner sends a stream of these
     }
 
     @Override protected void onDestroy() {
         // the audioserver hook stays loaded on purpose (party chat keeps working with the app closed); Unload hook removes it
         if (noRoot != null) noRoot.close();
         logcat.stop();
+        binds.stop();
         if (updater != null) updater.close();
         if (sfx != null) sfx.release();
         super.onDestroy();
@@ -1068,6 +1335,10 @@ public class MainActivity extends Activity {
         sp.edit().putLong("updateCheckedAt", now).apply();
         new Thread(() -> { Updater.Release r = updater.check(true); if (r != null) ui.post(() -> { update = r; refreshTab(TAB_UPDATES);
             if (rootOk) autoInstall(r);
+            else if (sp.getInt("updatePopupV", 0) != r.version) {   // the popup once per version, then only the snackbar
+                sp.edit().putInt("updatePopupV", r.version).apply();
+                newsDialog("vrfrida " + r.tag + " is out", notesText(r.notes)).positive("Update", (d, w) -> installUpdate()).negative("Later", null).show();
+            }
             else snack((r.prerelease ? "Beta " : "Update ") + r.tag + " is out", "Update", this::installUpdate); }); }).start();
     }
 
@@ -1184,6 +1455,8 @@ public class MainActivity extends Activity {
         d.addView(row("Beta updates", checkbox(Updater.beta(this),
                 "also get pre-release builds (voice / mic tests). Turning it off keeps the beta you have until a newer stable release is out",
                 on -> { Updater.setBeta(this, on); update = null; checkUpdate(); rebuild(); })));
+        d.addView(row("Anonymous stats", checkbox(Telemetry.enabled(this),
+                "one anonymous ping a day, so the dev can see how many people use vrfrida and on which headsets", this::setTelemetry)));
         return d;
     }
 
@@ -1281,7 +1554,7 @@ public class MainActivity extends Activity {
     }
 
     // ================================================================ widgets in the menu's style
-    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density * (st == null ? 1f : st.uiScale())); }
+    int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density * (st == null ? 1f : st.scale())); }
 
     float rounding() { return 12f; }      // M3 medium shape
 
@@ -1298,10 +1571,9 @@ public class MainActivity extends Activity {
     GradientDrawable glassFill(int color, float radiusDp) {
         boolean lightUi = M3.luminance(m3("surface")) > 0.4;
         // lit from above: brighter top, so controls read as raised glass instead of flat frost
-        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, color != 0 ? new int[]{M3.mix(color, 0xFFFFFFFF, 0.28), color}
-                : lightUi ? new int[]{0x30FFFFFF, 0x10000000} : new int[]{0x30FFFFFF, 0x12FFFFFF});
+        GradientDrawable d = new Glass.Fill(color != 0 ? new int[]{M3.mix(color, 0xFFFFFFFF, 0.28), color}
+                : lightUi ? new int[]{0x60FFFFFF, 0x10000000} : new int[]{0x30FFFFFF, 0x12FFFFFF}, lightUi && color == 0 ? 0x70000000 : 0xFFFFFFFF, Math.max(1, dp(1)));
         d.setCornerRadius(dp(radiusDp * 2));
-        d.setStroke(Math.max(1, dp(1)), color == 0 ? 0x22FFFFFF : 0x44FFFFFF);
         return d;
     }
 
@@ -1309,11 +1581,11 @@ public class MainActivity extends Activity {
     void pane(View v, float radiusDp) {
         float r = dp(radiusDp * st.corners());
         if (st.glass()) {
-            v.setBackground(new Glass.Pane(Glass.radii(r), m3("surfaceContainerHigh", 0.15f + 0.75f * st.glassTint()), getResources().getDisplayMetrics().density));
+            v.setBackground(new Glass.Pane(Glass.radii(r), m3("surfaceContainerHigh", 0.15f + 0.75f * Math.max(st.glassTint(), 0.5f * st.seeThrough())), getResources().getDisplayMetrics().density));
             Glass.register(v);
         } else {
             GradientDrawable d = new GradientDrawable();
-            d.setColor(m3("surfaceContainer", st.bg().equals("off") ? 1f : 0.9f));
+            d.setColor(m3("surfaceContainer", (st.bg().equals("off") ? 1f : 0.9f) * (1 - 0.6f * st.seeThrough())));
             d.setCornerRadius(r);
             v.setBackground(d);
         }
@@ -1395,7 +1667,7 @@ public class MainActivity extends Activity {
     TextView text(CharSequence s, float sp, int color) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(sp * st.uiScale());
+        t.setTextSize(sp * st.scale());
         t.setTextColor(color);
         t.setTypeface(st.typeface(false));
         t.setLineSpacing(0, 1.12f);
@@ -1584,7 +1856,7 @@ public class MainActivity extends Activity {
     /** combo: FrameBg box with the value, opens a PopupBg list */
     View combo(String[] labels, int index, java.util.function.Consumer<Integer> set) {
         TextView t = text((index >= 0 && index < labels.length ? labels[index] : "?") + "   ▾", 15, m3("onSurface"));
-        t.setBackground(ripple(rr(m3("surfaceContainerHighest"), 12), m3("onSurface")));
+        t.setBackground(ripple(st.glass() ? glassFill(0, 12) : rr(m3("surfaceContainerHighest"), 12), m3("onSurface")));
         t.setPadding(dp(16), dp(10), dp(14), dp(10));
         t.setOnClickListener(anchor -> {
             sfx.play("open");
@@ -1646,7 +1918,6 @@ public class MainActivity extends Activity {
         boolean side = nav.equals("left") || nav.equals("right");
         LinearLayout root = side ? hbox() : vbox();
         root.setGravity(Gravity.TOP);
-        root.setBackgroundColor(st.bg().equals("off") ? m3("surface") : 0);
         int gap = Math.round(dp(12) * st.density());
         root.setPadding(gap, gap, gap, gap);
         if (nav.equals("left")) root.addView(navRail(), lpGap(dp(st.navLabels() ? 92 : 76), -1, 0, 0, 0, gap, 0));
@@ -1658,7 +1929,7 @@ public class MainActivity extends Activity {
         content.addView(topProgress, lp(-1, dp(4), 0));
         showProgress();
         tabScroll = new ScrollView(this);
-        tabScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> AppBgView.hold(120));   // scrolling gets the frame, background waits
+        tabScroll.setOnScrollChangeListener((v, x, y, ox, oy) -> { AppBgView.hold(120); Glass.frame(); });   // the background waits, panes that moved sample their new spot
         tabScroll.setFillViewport(true);
         tabScroll.setVerticalScrollBarEnabled(true);
         int firstAction = actions.size();
@@ -1673,7 +1944,7 @@ public class MainActivity extends Activity {
             Glass.registerTree(body);   // Glass.clear() above dropped its panels
             refreshDetailHeader();
         } else {
-            body = tab == 0 ? gamesTab() : tab == 1 ? pluginsTab() : tab == 2 ? storeTab() : tab == 3 ? lookTab() : tab == 4 ? logTab() : tab == 5 ? infoTab() : tab == 6 ? logcatTab() : tab == 7 ? micTab() : tab == TAB_VOICE ? voiceTab() : tab == TAB_FEEDBACK ? feedbackTab() : tab == TAB_AUDIO ? audioTab() : tab == TAB_TOOLS ? toolsTab() : tab == TAB_UPDATES ? updatesTab() : customizeTab();
+            body = tab == 0 ? gamesTab() : tab == 1 ? pluginsTab() : tab == 2 ? storeTab() : tab == 3 ? lookTab() : tab == 4 ? logTab() : tab == 5 ? infoTab() : tab == 6 ? logcatTab() : tab == 7 ? micTab() : tab == TAB_VOICE ? voiceTab() : tab == TAB_FEEDBACK ? feedbackTab() : tab == TAB_AUDIO ? audioTab() : tab == TAB_PACKS ? packsTab() : tab == TAB_TOOLS ? toolsTab() : tab == TAB_UPDATES ? updatesTab() : customizeTab();
             groupRows(body);
             if (cacheable(tab)) {
                 bodyCache[tab] = body;
@@ -1964,7 +2235,7 @@ public class MainActivity extends Activity {
         q.setSingleLine(true);
         q.setHint("search games");
         q.setText(search);
-        q.setTextSize(15 * st.uiScale());
+        q.setTextSize(15 * st.scale());
         q.setTextColor(m3("onSurface"));
         q.setHintTextColor(m3("onSurfaceVariant"));
         q.setTypeface(st.typeface(false));
@@ -2135,6 +2406,14 @@ public class MainActivity extends Activity {
 
     void refreshDetailHeader() {
         if (detailHeader != null && sel != null) detailHeader.setText(detailLine(sel));
+        refreshFps();
+    }
+
+    TextView fpsView;
+    void refreshFps() {
+        if (fpsView == null || sel == null || !canReadLogs()) return;
+        String t = FpsStats.text(FpsStats.load(FpsStats.file(sel.ai.packageName)));
+        fpsView.setText(t.isEmpty() ? "FPS: nothing yet. Turn on \"Start with Launch\" in the Logcat tab, then play for a minute." : "FPS of the last runs (worst = the slowest 5% of the time)\n" + t);
     }
 
     String detailLine(Game g) {
@@ -2247,8 +2526,12 @@ public class MainActivity extends Activity {
         TextView lsn = text("Crashes count a tombstone written while the menu was loaded (closing the game isn't one). A bridge counts as good once the menu stays loaded for a minute.", 12, col("TextDisabled"));
         lsn.setPadding(0, dp(2), 0, 0);
         d.addView(lsn);
+        fpsView = text("", 13, col("Text"));
+        fpsView.setPadding(0, dp(8), 0, 0);
+        d.addView(fpsView);
+        refreshFps();
         LinearLayout rl = hbox();
-        rl.addView(button("Reset stats", false, v -> { Stats.reset(this, pkg); rebuild(); }, false), lpm(-2, -2, 0, 3));
+        rl.addView(button("Reset stats", false, v -> { Stats.reset(this, pkg); FpsStats.file(pkg).delete(); rebuild(); }, false), lpm(-2, -2, 0, 3));
         d.addView(rl);
 
         d.addView(section("Log"));
@@ -2401,16 +2684,24 @@ public class MainActivity extends Activity {
         d.addView(section(storeFilter == 0 && sel != null ? "For " + sel.label + " (" + shown.size() + ")" : "All plugins (" + shown.size() + ")"));
         if (shown.isEmpty()) d.addView(text(storeFilter == 0 ? "nothing for this game yet. Try \"All games\", or upload one." : "the store is empty", 14, col("TextDisabled")));
         for (Store.Plugin p : shown) d.addView(pluginCard(p));
+        List<Store.Installed> other = store.notInIndex();
+        if (!other.isEmpty()) d.addView(section("Installed, not in the store (" + other.size() + ")"));
+        for (Store.Installed i : other) d.addView(row(i.name, withIcon(dangerButton("Remove", v -> storeJob("remove", () -> store.remove(i.id))), "delete")));
         return d;
     }
 
-    View pluginCard(Store.Plugin p) {
+    LinearLayout storeCard() {
         LinearLayout c = vbox();
         c.setBackground(rr(m3("surfaceContainerLow"), 16));
         c.setPadding(dp(16), dp(14), dp(14), dp(12));
         LinearLayout.LayoutParams cp = lp(-1, -2, 0);
         cp.setMargins(0, dp(6), 0, 0);
         c.setLayoutParams(cp);
+        return c;
+    }
+
+    View pluginCard(Store.Plugin p) {
+        LinearLayout c = storeCard();
         Store.Installed inst = store.installedOf(p.id);
         boolean hasUpdate = inst != null && !inst.version.equals(p.version);
 
@@ -2431,16 +2722,22 @@ public class MainActivity extends Activity {
         c.addView(m);
         TextView sc = text("scan: " + p.high + " high · " + p.medium + " medium · " + p.low + " low", 12, p.high > 0 ? col("NotifError") : p.medium > 0 ? col("NotifWarn") : col("TextDisabled"));
         c.addView(sc);
+        String[] tv = sel == null ? null : p.tested.get(sel.ai.packageName);
+        if (tv != null) try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(sel.ai.packageName, 0);
+            boolean newer = pi.getLongVersionCode() > Long.parseLong(tv[0]);
+            c.addView(text(newer ? "last tested on " + sel.label + " " + tv[1] + ", you have " + pi.versionName + ": it may not work right" : "tested on " + sel.label + " " + tv[1], 12, newer ? col("NotifWarn") : col("TextDisabled")));
+        } catch (Exception ignored) {}     // game gone, or a broken number in the index
 
         LinearLayout btns = hbox();
         btns.setPadding(0, dp(6), 0, 0);
         if (inst == null) btns.addView(withIcon(button("Install", true, v -> startInstall(p), true), "download"), lpm(0, -2, 1, 3));
         else if (hasUpdate) btns.addView(withIcon(button("Update", true, v -> startInstall(p), true), "download"), lpm(0, -2, 1, 3));
+        if (inst != null && !inst.prev.isEmpty()) btns.addView(withIcon(button("Go back", false, v -> confirm("Go back to the older version?",
+                p.name + (inst.prevUpdated.isEmpty() ? " from before the last update" : " from " + inst.prevUpdated) + " comes back. The version you have now won't install by itself again, only a newer one will.", "Go back",
+                () -> storeJob("going back", () -> store.rollback(p.id))), false), "refresh"), lpm(0, -2, 1, 3));
         btns.addView(withIcon(button("View code", false, v -> fetchThen(p, files -> showCode(p.name, files)), false), "code"), lpm(0, -2, 1, 3));
-        if (inst != null) btns.addView(withIcon(dangerButton("Remove", v -> bg.execute(() -> {
-            try { store.remove(p.id); } catch (Exception e) { log("store: remove failed: " + e.getMessage()); }
-            ui.post(() -> { storeWaiting = store.updates(false).size(); rebuild(); });
-        })), "delete"), lpm(0, -2, 1, 3));
+        if (inst != null) btns.addView(withIcon(dangerButton("Remove", v -> storeJob("remove", () -> store.remove(p.id))), "delete"), lpm(0, -2, 1, 3));
         c.addView(btns);
         return c;
     }
@@ -2462,6 +2759,14 @@ public class MainActivity extends Activity {
                 log("store: download of " + p.name + " failed: " + e.getMessage());
                 ui.post(() -> { setBusy(false); setStatus("download failed"); });
             }
+        });
+    }
+
+    interface StoreJob { void run() throws Exception; }
+    void storeJob(String what, StoreJob j) {
+        bg.execute(() -> {
+            try { j.run(); } catch (Exception e) { log("store: " + what + " failed: " + e.getMessage()); }
+            ui.post(() -> { storeWaiting = store.updates(false).size(); rebuild(); });
         });
     }
 
@@ -2522,7 +2827,7 @@ public class MainActivity extends Activity {
         TextView warn = text("Not trusted", 24, m3("error"));
         warn.setGravity(Gravity.CENTER);
         v.addView(warn, lp(-1, -2, 0));
-        TextView msg = text((isUpdate ? "Update for \"" : "\"") + p.name + "\" was uploaded by " + (p.author.isEmpty() ? "someone" : "\"" + p.author + "\"")
+        TextView msg = text((isUpdate ? "Update for \"" : "\"") + p.name + (p.id.startsWith(Store.FROM_FILE) ? "\" came from a file on your headset" : "\" was uploaded by " + (p.author.isEmpty() ? "someone" : "\"" + p.author + "\""))
                 + ", not by idiotthemodder. Nobody has checked that it is safe.\n\n"
                 + "A plugin runs inside the game with the game's full access: your account in that game, its saves, and the internet. "
                 + "A bad plugin can steal your account or ruin your saves.\n\n"
@@ -2615,7 +2920,7 @@ public class MainActivity extends Activity {
      * bottom (primary + thicker while focused), M3 text / hint / cursor / selection colors and the app font
      */
     void m3Field(EditText e) {
-        e.setTextSize(16 * st.uiScale());
+        e.setTextSize(16 * st.scale());
         e.setTypeface(st.typeface(false));
         e.setTextColor(m3("onSurface"));
         e.setHintTextColor(m3("onSurfaceVariant"));
@@ -2948,6 +3253,17 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < names.length; i++) { names[i] = look.themes.get(i).name; if (look.themes.get(i).id.equals(cur)) idx = i; }
                 return combo(names, idx, i -> { c.set(f, look.themes.get(i).id); onChange.accept(true); });
             }
+            case WALL:
+                return withIcon(button(wallName(c.str(f)), false, v -> pickWallpaper((w, seed) -> {
+                    c.set(f, w);
+                    c.set(c.field("pattern"), true);
+                    c.set(c.field("bg"), AppStyle.index(look.bgNames, "Wallpaper"));
+                    if (seed != 0 && c.bool("wallMatch")) {      // what the menu's own wallColors() leaves in settings.json
+                        c.set(c.field("theme"), "m3picture");
+                        try { c.obj(c.field("m3.ui")).put("pic", String.format("#%06x", seed & 0xFFFFFF)).put("picFile", w); } catch (Exception ignored) {}
+                    }
+                    onChange.accept(true);
+                }), false), "palette");
             case PATFILE: {
                 String[] files = MenuLook.patternFiles();
                 if (files.length == 0) return text("no images in /sdcard/vrfrida/patterns", 13, col("TextDisabled"));
@@ -3307,9 +3623,71 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ---- buttons that play a sound in any app: pref "bind:<sound file>" = the combo, "bind:" alone = Stop all ----
+    static final String BIND = "bind:";
+    final ButtonBinds binds = new ButtonBinds(combo -> ui.post(() -> bindPressed(combo)));
+    java.util.function.Consumer<String> bindPick;   // set while the Bind dialog is open
+
+    void bindPressed(String combo) {
+        if (bindPick != null) { bindPick.accept(combo); return; }
+        if (resumed) return;   // vrfrida is on screen: clicking around in it stays quiet
+        for (Map.Entry<String, ?> e : dev.vrfrida.Settings.prefs(this).getAll().entrySet()) {
+            if (!e.getKey().startsWith(BIND) || !combo.equals(e.getValue())) continue;
+            File f = new File(e.getKey().substring(BIND.length()));
+            if (e.getKey().equals(BIND)) micStopAll();
+            else if (f.isFile()) io.execute(() -> micPlay(f));
+        }
+    }
+
+    boolean hasBinds() {
+        for (String k : dev.vrfrida.Settings.prefs(this).getAll().keySet()) if (k.startsWith(BIND)) return true;
+        return false;
+    }
+
+    void syncBinds() { if (rootOk && !isDestroyed() && (bindPick != null || hasBinds())) binds.start(); else binds.stop(); }
+
+    TextView bindButton(String file, String what) {
+        String combo = dev.vrfrida.Settings.prefs(this).getString(BIND + file, "");
+        return button(combo.isEmpty() ? "Bind" : ButtonBinds.label(combo), false, v -> bindDialog(BIND + file, what, combo), false);
+    }
+
+    void bindDialog(String key, String what, String now) {
+        String[] got = {""};
+        TextView t = text(now.isEmpty() ? "waiting for a button..." : "now: " + ButtonBinds.label(now), 18, m3("primary"));
+        M3Dialog dlg = new M3Dialog().title("Button for " + what)
+                .message("Hold the buttons together (like grip + X), let go, then press Save. It works in every app while vrfrida stays open in the background, "
+                        + "and does nothing while vrfrida is on screen. The game gets the press too, and a trigger alone can't be used.")
+                .view(t)
+                .positive("Save", (d, w) -> { if (!got[0].isEmpty()) setBind(key, got[0]); })
+                .negative("Cancel", null);
+        if (!now.isEmpty()) dlg.neutral("Remove", (d, w) -> setBind(key, ""));
+        dlg.setCancelable(false);   // B is also "back"
+        bindPick = c -> {
+            // letting go of grip + X can press grip again for a moment: a part of the combo doesn't replace it
+            if (c.matches("BTN_T[LR]2") || java.util.Arrays.asList(got[0].split("\\+")).containsAll(java.util.Arrays.asList(c.split("\\+")))) return;
+            got[0] = c;
+            t.setText(ButtonBinds.label(c));
+        };
+        dlg.setOnDismissListener(x -> { bindPick = null; syncBinds(); });
+        dlg.show();
+        syncBinds();
+    }
+
+    /** one combo does one thing: it moves here from whatever had it */
+    void setBind(String key, String combo) {
+        SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
+        SharedPreferences.Editor ed = pr.edit();
+        for (Map.Entry<String, ?> e : pr.getAll().entrySet()) if (e.getKey().startsWith(BIND) && combo.equals(e.getValue())) ed.remove(e.getKey());
+        if (combo.isEmpty()) ed.remove(key); else ed.putString(key, combo);
+        ed.apply();
+        // loaded now, so the first press in a game isn't the one that waits for it
+        io.execute(() -> { if (!sysMicOn && !combo.isEmpty()) micStart(); ui.post(this::rebuild); });
+    }
+
     View micTab() {
         LinearLayout d = micPage("Soundboard", "Plays your sounds through your microphone everywhere: Meta party chat, every game's voice chat, recorders. "
                 + "vrfrida hooks the headset's audio service, so every app that records the mic gets the sound as your voice. "
+                + "Bind puts a sound on a controller button, so you can play it in a game without opening vrfrida. "
                 + "(The in-game one is still in the menu \u203a Plugins \u203a mic soundboard.)");
         if (!rootOk) return d;
         android.content.SharedPreferences pr = dev.vrfrida.Settings.prefs(this);
@@ -3317,6 +3695,7 @@ public class MainActivity extends Activity {
         d.addView(row("Mute real voice", checkbox(pr.getBoolean("micMute", false), "only the sound goes out while it plays", v -> { pr.edit().putBoolean("micMute", v).apply(); micSettings(); })));
         d.addView(row("Loop", checkbox(pr.getBoolean("micLoop", false), "repeat until Stop all (the queue waits on a looping sound)", v -> { pr.edit().putBoolean("micLoop", v).apply(); micSettings(); })));
         d.addView(row("Hear it myself", checkbox(pr.getBoolean("micHear", true), "also play it on the headset (apps never play your mic back to you)", v -> pr.edit().putBoolean("micHear", v).apply())));
+        d.addView(row("Stop all button", bindButton("", "Stop all")));
 
         List<File> sounds = soundFiles();
         List<File> q;
@@ -3345,6 +3724,7 @@ public class MainActivity extends Activity {
             r.addView(n, lpm(0, -2, 1, 3));
             r.addView(withIcon(button("Play", false, v -> io.execute(() -> micPlay(f)), false), "play"), lpm(-2, -2, 0, 3));
             r.addView(button("Queue", false, v -> { synchronized (micQueue) { micQueue.add(f); } rebuild(); }, false), lpm(-2, -2, 0, 3));
+            r.addView(bindButton(f.getPath(), n.getText().toString()), lpm(-2, -2, 0, 3));
             r.addView(button("Rename", false, v -> renameSound(f, this::rebuild), false), lpm(-2, -2, 0, 3));
             d.addView(r);
         }
@@ -3352,6 +3732,133 @@ public class MainActivity extends Activity {
         sysMicLog = terminal(d, "cat " + SysMic.log().getPath(), 11);
         refreshMicLog();
         return d;
+    }
+
+    // ---- sound packs: made by users, shared through the store repo (no root needed) ----
+    SoundPacks packs;
+    boolean packsLoading;
+
+    void loadPacks() {
+        if (packsLoading) return;
+        packsLoading = true;
+        new Thread(() -> { packs.refresh(); ui.post(() -> { packsLoading = false; refreshTab(TAB_PACKS); }); }).start();
+    }
+
+    View packsTab() {
+        LinearLayout d = vbox();
+        LinearLayout head = hbox();
+        head.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        head.addView(withIcon(button(packsLoading ? "Loading..." : "Refresh list", false, v -> loadPacks(), false), "sync"), lpm(-2, -2, 0, 3));
+        head.addView(withIcon(button("Upload a pack", false, v -> packUploadDialog(), false), "upload"), lpm(-2, -2, 0, 3));
+        d.addView(head);
+        List<SoundPacks.Pack> idx = packs.index;
+        if (System.currentTimeMillis() - packs.indexAt > 10 * 60_000L) loadPacks();
+        if (idx == null) {
+            boolean ok = packs.error.isEmpty() || packsLoading;
+            d.addView(text(ok ? "Loading sound packs..." : "Couldn't load the sound packs: " + packs.error, 14, ok ? m3("onSurfaceVariant") : m3("error")));
+            return d;
+        }
+        d.addView(text(idx.isEmpty() ? "No packs yet. Upload the first one!" : idx.size() + " packs made by users. A pack's sounds show up in every soundboard as \"pack - sound\".", 13, col("TextDisabled")));
+        for (SoundPacks.Pack p : idx) d.addView(packCard(p));
+        return d;
+    }
+
+    View packCard(SoundPacks.Pack p) {
+        LinearLayout c = storeCard();
+        boolean have = p.dir().isDirectory();
+        LinearLayout top = hbox();
+        TextView n = text(p.name, 17, m3("onSurface"));
+        n.setTypeface(medium());
+        top.addView(n);
+        if (have) { LinearLayout.LayoutParams ip = lp(-2, -2, 0); ip.setMargins(dp(8), 0, 0, 0); top.addView(badge("INSTALLED", "primaryContainer", "onPrimaryContainer"), ip); }
+        c.addView(top);
+        if (!p.desc.isEmpty()) c.addView(text(p.desc, 13, col("Text")));
+        c.addView(text("by " + p.author + "  \u00b7  " + p.sounds.size() + (p.sounds.size() == 1 ? " sound" : " sounds") + ", " + Math.max(1, p.size() / 1024) + " KB", 12, col("TextDisabled")));
+        LinearLayout b = hbox();
+        b.setPadding(0, dp(6), 0, 0);
+        b.addView(withIcon(button("Listen", false, v -> packSounds(p), false), "play"), lpm(0, -2, 1, 3));
+        if (have) b.addView(withIcon(dangerButton("Remove", v -> packJob(p, "removed", () -> SoundPacks.remove(p))), "delete"), lpm(0, -2, 1, 3));
+        else b.addView(withIcon(button("Get", true, v -> packJob(p, "added", () -> packs.download(p, this::progress)), true), "download"), lpm(0, -2, 1, 3));
+        c.addView(b);
+        return c;
+    }
+
+    /** get / remove, then the games' soundboards are brought up to date */
+    void packJob(SoundPacks.Pack p, String done, StoreJob j) {
+        if (busy) return;
+        setBusy(true);
+        bg.execute(() -> {
+            try {
+                j.run();
+                snack(p.name + " " + done, null, null);
+                io.execute(this::pushSoundsNow);
+            } catch (Exception e) { log("sound packs: " + p.name + ": " + e.getMessage()); snack("That didn't work: " + e.getMessage(), null, null); }
+            ui.post(() -> { setBusy(false); rebuild(); });
+        });
+    }
+
+    /** a pack's sounds, playable before you get it */
+    void packSounds(SoundPacks.Pack p) {
+        LinearLayout list = vbox();
+        for (Store.FileRef f : p.sounds) list.addView(row(f.name, withIcon(button("Play", false, v -> {
+            stopPreview();
+            io.execute(() -> {
+                try {
+                    File t = new File(getCacheDir(), "pack_preview.mp3");
+                    Files.write(t, packs.fetch(f));
+                    ui.post(() -> playPreview(t));
+                } catch (Exception e) { snack("Can't play it: " + e.getMessage(), null, null); }
+            });
+        }, false), "play")));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(list);
+        M3Dialog dlg = new M3Dialog().title(p.name).view(sv).positive("Done", null);
+        dlg.setOnDismissListener(x -> stopPreview());
+        dlg.show();
+    }
+
+    void packUploadDialog() {
+        List<File> mine = soundsIn(Collections.singletonList(Paths.SOUNDS));
+        Set<File> on = new java.util.LinkedHashSet<>();
+        LinearLayout v = vbox();
+        v.addView(text("Upload a sound pack", 22, m3("onSurface")));
+        v.addView(text("Up to " + SoundPacks.MAX_SOUNDS + " of your sounds, the first " + SoundPacks.MAX_SEC + " seconds of each. It shows up for everyone soon after, nobody checks it first. Only upload sounds you're allowed to share.", 13, col("TextDisabled")));
+        EditText name = field("name of the pack", "", 40);
+        EditText desc = field("what's in it (one line)", "", 200);
+        EditText author = field("your name", dev.vrfrida.Settings.prefs(this).getString("storeAuthor", ""), 32);
+        v.addView(row("Name", name));
+        v.addView(row("Description", desc));
+        v.addView(row("Author", author));
+        TextView info = text(mine.isEmpty() ? "You have no sounds yet: add some on the Sounds page first." : "Pick the sounds:", 14, col("NotifWarn"));
+        v.addView(info);
+        for (File f : mine) v.addView(checkbox(false, f.getName(), b -> { if (b) on.add(f); else on.remove(f); info.setText(on.size() + " of " + SoundPacks.MAX_SOUNDS + " sounds"); }));
+        android.app.Dialog[] dl = new android.app.Dialog[1];
+        LinearLayout r = hbox();
+        r.addView(button("Cancel", false, x -> dl[0].dismiss(), false), lpm(0, -2, 1, 3));
+        r.addView(button("Upload", true, x -> {
+            String nm = name.getText().toString().trim(), ds = desc.getText().toString().trim(), au = author.getText().toString().trim();
+            if (nm.length() < 2 || au.isEmpty()) { info.setText("name and author are needed"); return; }
+            if (on.isEmpty() || on.size() > SoundPacks.MAX_SOUNDS) { info.setText("pick 1 to " + SoundPacks.MAX_SOUNDS + " sounds (" + on.size() + " picked)"); return; }
+            if (busy) { info.setText("vrfrida is busy, try again in a moment"); return; }
+            dev.vrfrida.Settings.prefs(this).edit().putString("storeAuthor", au).apply();
+            dl[0].dismiss();
+            setBusy(true);
+            setStatus("uploading " + nm + "...");
+            List<File> files = new ArrayList<>(on);
+            bg.execute(() -> {
+                String said;
+                try {
+                    SoundPacks.upload(nm, ds, au, files, new File(getCacheDir(), "pack_upload"), this::progress);
+                    said = nm + " is uploaded and shows up for everyone soon";
+                } catch (Exception e) { said = "Upload failed: " + e.getMessage(); }
+                log("sound packs: " + said);
+                snack(said, null, null);
+                setStatus("ready");
+                ui.post(() -> setBusy(false));
+            });
+        }, false), lpm(0, -2, 1, 3));
+        dl[0] = themedDialog(v, r);
+        dl[0].show();
     }
 
     // ---- voice changer: realistic = pitch and formants moved separately (see sysmic.js Voice) ----
@@ -3655,6 +4162,9 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams clp = lp(-1, -2, 0);
             clp.setMargins(0, dp(14), 0, 0);
             d.addView(cb, clp);
+            crashBox = vbox();
+            d.addView(crashBox);
+            fillCause();
             crashView = terminal(d, "crashes " + pkg, 11);
             crashView.setText(crashText.isEmpty() || !pkg.equals(crashPkg) ? "press Read crashes" : crashText);
         }
@@ -3664,6 +4174,39 @@ public class MainActivity extends Activity {
 
     TextView crashView;
     String crashText = "", crashPkg = "";
+    CrashCause crashCause;     // of crashText
+    String crashNew = "";      // plugins that changed since the game last ran fine
+    LinearLayout crashBox;
+
+    /** what happened, in words, and the button that helps */
+    void fillCause() {
+        if (crashBox == null) return;
+        crashBox.removeAllViews();
+        if (crashCause == null || sel == null || !sel.ai.packageName.equals(crashPkg)) return;
+        crashBox.addView(section("What happened"));
+        crashBox.addView(text(crashCause.title, 18, m3("onSurface")));
+        TextView w = text(crashCause.why + (crashCause.fix == CrashCause.PLUGINS && !crashNew.isEmpty() ? "\nChanged since it last ran fine: " + crashNew : ""), 14, m3("onSurfaceVariant"));
+        w.setPadding(0, dp(2), 0, dp(4));
+        crashBox.addView(w);
+        View b = null;
+        switch (crashCause.fix) {
+            case CrashCause.BRIDGE: b = button("Rebuild bridge", true, v -> job("rebuild bridge", g -> Bridge.ensure(this, g.ai, true, this::log)), true); break;
+            case CrashCause.DELAY: if (cfg.delay < 120) b = button("Menu Delay +10 s", true, v -> {
+                cfg.delay = Math.min(120, cfg.delay + 10); cfg.save(this, sel.ai.packageName); dropOtherTabs(); snack("Menu Delay is " + cfg.delay + " s now", null, null);
+            }, false); break;
+            case CrashCause.PLUGINS: b = button("Plugins \u203a", true, v -> goTab(1), false); break;
+            case CrashCause.RULES: b = button("Add the rules again", true, v -> io.execute(() -> {
+                String err = Root.allowFrida();
+                log(err.isEmpty() ? "SELinux rules for frida-inject added" : "couldn't add SELinux rules: " + err);
+                snack(err.isEmpty() ? "Rules added, launch again" : "Couldn't add the rules", null, null);
+            }), false); break;
+            case CrashCause.VANILLA: b = button("Launch (no menu)", true, v -> launchNoMenu(), true); break;
+        }
+        if (b == null) return;
+        LinearLayout r = hbox();
+        r.addView(b, lpm(-2, -2, 0, 3));
+        crashBox.addView(r);
+    }
 
     void readCrashes() {
         if (sel == null) return;
@@ -3671,7 +4214,13 @@ public class MainActivity extends Activity {
         if (crashView != null) crashView.setText("reading...");
         io.execute(() -> {
             String t = CrashReader.read(g.ai.packageName, g.ai.uid, rootOk, canReadLogs());
-            ui.post(() -> { crashText = t; crashPkg = g.ai.packageName; if (crashView != null) crashView.setText(colorReport(t)); });
+            File lf = Paths.log(g.ai.packageName);
+            // without root there's no tombstone to go by
+            CrashCause cause = rootOk ? CrashCause.of(t, lf.isFile() ? Files.head(lf, 80) + "\n" + readTail(lf, 20000, "") : "") : null;
+            long fine = Stats.sp(this).getLong("st_goodAt_" + g.ai.packageName, 0);
+            List<String> ch = new ArrayList<>();
+            if (fine > 0) for (File f : Core.pluginsFor(g.ai.packageName, null, dev.vrfrida.Settings.load(this, g.ai.packageName).disabledPlugins)) if (f.lastModified() > fine) ch.add(f.getName());
+            ui.post(() -> { crashText = t; crashPkg = g.ai.packageName; crashCause = cause; crashNew = String.join(", ", ch); fillCause(); if (crashView != null) crashView.setText(colorReport(t)); });
         });
     }
 
@@ -3761,18 +4310,27 @@ public class MainActivity extends Activity {
     void applyHostStyle() {
         if (host == null || S == null) return;
         String bgk = st.bg();
-        Glass.on = st.glass() && !bgk.equals("menu");
+        Glass.on = st.glass();
+        appBg.over = bgk.equals("menu") ? appMenuBg : null;
+        appBg.wall = bgk.equals("wallpaper") ? Wallpaper.load(st.wall()) : null;
         Glass.blur = st.glassBlur();
         Glass.refraction = st.glassRefraction(); Glass.depth = st.glassDepth(); Glass.dispersion = st.glassDispersion();
         Glass.lightAngle = st.glassLightAngle(); Glass.lightI = st.glassLight();
         Glass.frame();
         if (!Glass.on) Glass.backdrop = null;
         AppBgView.frameMs = st.bgRate().equals("still") ? 0 : st.bgRate().equals("half") ? 66 : 33;
-        appBg.set(bgk, st.bgStrength(), st.bgSpeed(), st.bgAnimate(), m3("surface"), m3("primary"), m3("secondary"), m3("tertiary"), m3("onSurface"), m3("primaryContainer"), st.bgFollow());
+        appBg.set(bgk, st.bgStrength(), st.bgSpeed(), st.bgAnimate(), m3("surface", 1 - st.seeThrough()), m3("primary"), m3("secondary"), m3("tertiary"), m3("onSurface"), m3("primaryContainer"), st.bgFollow());
         appMenuBg.setVisibility(bgk.equals("menu") ? View.VISIBLE : View.GONE);
-        appMenuBg.setAlpha(st.bgStrength());
+        appMenuBg.setAlpha(st.bgStrength() * (1 - st.seeThrough()));
         styleCursor(cursor);
+        boolean clear = st.seeThrough() > 0;
+        if (clear != windowClear && android.os.Build.VERSION.SDK_INT >= 30) {   // only while it's used: a clear window costs the compositor blending
+            windowClear = clear;
+            getWindow().setBackgroundDrawable(new ColorDrawable(clear ? Color.TRANSPARENT : Color.BLACK));
+            setTranslucent(clear);
+        }
     }
+    boolean windowClear;
 
     void styleCursor(CursorView c) { c.style(st.cursor(), st.cursorSize(), st.cursorColor(), st.cursorTrail(), m3("primary"), m3("tertiary")); }
 
@@ -4075,6 +4633,7 @@ public class MainActivity extends Activity {
         d.addView(sChoice("Navigation", "nav", AppStyle.NAV, AppStyle.NAV_LABELS, st.nav()));
         d.addView(sBool("Tab labels", "navLabels", st.navLabels(), "names under the tab icons", true));
         d.addView(sSlider("UI size", "uiScale", st.uiScale(), 0.7, 1.5, 2, true));
+        d.addView(sBool("Scale with window", "fitWindow", st.fitWindow(), "a bigger window makes everything in it bigger, instead of showing more", true));
         d.addView(sSlider("Corner roundness", "corners", st.corners(), 0, 2.5, 2, true));
         d.addView(sSlider("Spacing", "density", st.density(), 0.6, 1.6, 2, true));
         d.addView(sBool("Switch icons", "swIcons", st.swIcons(), "check / cross inside the switch thumb", true));
@@ -4082,6 +4641,12 @@ public class MainActivity extends Activity {
 
         d.addView(section("Background"));
         d.addView(sChoice("App background", "appBg", AppStyle.BGS, AppStyle.BG_LABELS, st.bg()));
+        if (st.bg().equals("wallpaper")) d.addView(row("Picture", withIcon(button(wallName(st.wall()), false, v -> pickWallpaper((w, seed) -> {
+            st.put("wall", w);
+            if (seed != 0) { st.put("wallSeed", seed); st.put("appTheme", "wallpaper"); }
+            styleChanged(true);
+        }), false), "palette")));
+        if (android.os.Build.VERSION.SDK_INT >= 30) d.addView(sSlider("See-through", "seeThrough", st.seeThrough(), 0, 1, 2, true));
         d.addView(sSlider("Strength", "bgStrength", st.bgStrength(), 0, 1, 2, false));
         d.addView(sSlider("Speed", "bgSpeed", st.bgSpeed(), 0.1, 3, 2, false));
         d.addView(sBool("Animate", "animate", st.bgAnimate(), "off = still picture (less GPU)", false));
@@ -4126,7 +4691,7 @@ public class MainActivity extends Activity {
         sr.addView(withIcon(button("Paste style code", false, v -> pasteStyle(), false), "download"), lpm(0, -2, 1, 3));
         sr.addView(dangerButton("Reset all", v -> {
             JSONObject o = appLook.root;
-            for (String k : new String[]{"appTheme", "mode", "hue", "chroma", "design", "glassBlur", "glassTint", "glassRefraction", "glassDepth", "glassDispersion", "glassLightAngle", "glassLight", "bounce", "density", "swIcons", "bgFollow", "nav", "navLabels", "uiScale", "corners", "font", "appBg", "bgStrength", "bgSpeed", "animate", "bgRate",
+            for (String k : new String[]{"appTheme", "mode", "hue", "chroma", "design", "seeThrough", "glassBlur", "glassTint", "glassRefraction", "glassDepth", "glassDispersion", "glassLightAngle", "glassLight", "bounce", "density", "swIcons", "bgFollow", "nav", "navLabels", "uiScale", "fitWindow", "corners", "font", "appBg", "wall", "wallSeed", "bgStrength", "bgSpeed", "animate", "bgRate",
                     "motion", "motionSpeed", "sfx", "sfxVol", "sfxPack", "sfxHover", "cursor", "cursorSize", "cursorColor", "cursorTrail", "hidePointer", "boot"}) o.remove(k);
             log("app style reset to defaults");
             styleChanged(true);
@@ -4186,6 +4751,8 @@ public class MainActivity extends Activity {
             {"shell_teleport_anywhere", "Teleport anywhere at home", "On|Off", "true|false", ""},
             {"passthrough_on_demand_enabled", "Double tap for passthrough", "On|Off", "true|false", ""},
             {"vrshell_skip_launchcheck_requires_controllers_enabled", "Open VR apps without controllers", "On|Off", "true|false", ""},
+            {"debug_disable_hand_mesh", "Hand model (home and menus, not games)", "Shown|Hidden", "false|true", ""},
+            {"debug_disable_hand_outline", "Hand outline (home and menus, not games)", "Shown|Hidden", "false|true", ""},
     };
     // {package, component (older OS name after |), label, option while enabled, option while disabled}
     static final String[][] PARTS = {
@@ -4212,6 +4779,9 @@ public class MainActivity extends Activity {
     }
 
     static String setPref(String key, String v) { return "oculuspreferences --setc " + key + " " + v + " 2>&1"; }
+
+    /** with Meta's EVO display on, the dock spins when it's grabbed (Singularity 1.0.10 turns it off too). -1 = Meta's default */
+    static String evo(boolean navigator) { return setPref("display_evo_override", navigator ? "-1" : "0") + "\n"; }
 
     static final int MENU_UNDO_S = 120;
     static File menuPending() { return new File(Paths.RUN, "menu.pending"); }
@@ -4249,8 +4819,8 @@ public class MainActivity extends Activity {
                 if (!menu) { tool(what, set + SHELL_RESTART); return; }
                 // a broken home menu could leave no way back into this app, so a detached script undoes it
                 String keep = Root.q(menuPending().getPath()), id = "" + System.currentTimeMillis();   // id: an older switch's timer must not undo this one
-                String undo = "sleep " + MENU_UNDO_S + "; [ \"$(cat " + keep + " 2>/dev/null)\" = " + id + " ] || exit; rm -f " + keep + "\n(" + back + ")\n" + SHELL_RESTART;
-                tool(what, set + "echo " + id + " > " + keep + "\nsetsid sh -c " + Root.q(undo) + " < /dev/null > /dev/null 2>&1 &\n" + SHELL_RESTART);
+                String undo = "sleep " + MENU_UNDO_S + "; [ \"$(cat " + keep + " 2>/dev/null)\" = " + id + " ] || exit; rm -f " + keep + "\n(" + evo(vals[1].equals(cur)) + back + ")\n" + SHELL_RESTART;
+                tool(what, evo(i == 1) + set + "echo " + id + " > " + keep + "\nsetsid sh -c " + Root.q(undo) + " < /dev/null > /dev/null 2>&1 &\n" + SHELL_RESTART);
                 askKeepMenu();
             });
         }));
@@ -4402,6 +4972,14 @@ public class MainActivity extends Activity {
         if (de != null) dk.addView(button("Open", false, v -> openPkg(DOCK), false), lpm(0, -2, 1, 3));
         d.addView(row("Dock Editor" + (de == null ? "" : " " + de), dk));
         if (sp == null) return;
+        String off = props.getOrDefault("spoff", "");
+        if (!off.isEmpty()) {
+            TextView w = text("Shell+ stopped loading into " + off.replace(" ", ", ") + ": it crashed there 3 times in a row. If that started with a system or Shell+ update, update Shell+ first.", 13, col("NotifWarn"));
+            w.setPadding(dp(4), dp(4), 0, 0);
+            d.addView(w);
+            d.addView(row("Switched off", button("Try again", false, v -> tool("Shell+ try again", "rm -f " + SP_DIR + "/off.*"), false)));
+        }
+        d.addView(row("Colors", button("Use vrfrida's colors", false, v -> matchShell(), false)));
         LinearLayout op = hbox();
         op.addView(button("Shell+", false, v -> openPkg(SP), false), lpm(0, -2, 1, 3));
         if (ux != null) op.addView(button("UX Patcher", false, v -> openPkg(UXP), false), lpm(0, -2, 1, 3));
@@ -4465,6 +5043,24 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Shell+ builds its colors from one seed, like the app does */
+    void matchShell() {
+        int bg = m3("surface");
+        String[][] put = {{"follow_ux", "false"}, {"color_source", "seed"}, {"seed", String.format("#%08X", m3("primary"))},
+                {"mode", Color.luminance(bg) > 0.5f ? "light" : st.mode().equals("amoled") ? "black" : "dark"}};
+        io.execute(() -> {
+            try {
+                for (String[] p : put) {
+                    Bundle b = new Bundle();
+                    b.putString("value", p[1]);
+                    getContentResolver().call(Uri.parse("content://dev.shellplus.provider"), "put", p[0], b);
+                }
+                snack("Shell+ uses vrfrida's colors now", null, null);
+            } catch (SecurityException e) { snack("This Shell+ is too old for that, update it first", null, null); }
+            catch (Exception e) { log("Shell+ colors: " + e); snack("Couldn't reach Shell+", null, null); }
+        });
+    }
+
     void loadTools() {
         toolsExec.execute(() -> {
             Map<String, String> m = new java.util.HashMap<>();
@@ -4479,6 +5075,7 @@ public class MainActivity extends Activity {
             q.append("echo \"selinux=$(getenforce)\"\n");
             q.append(HEALTH).append(INFO).append(QuestTools.state());
             q.append("p=$(cat " + SP_DIR + "/watch.pid 2>/dev/null); [ -n \"$p\" ] && tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '" + SP_DIR + "/watch.sh run' && echo sp=1\n");
+            q.append("echo \"spoff=$(ls " + SP_DIR + " 2>/dev/null | sed -n 's/^off\\.//p' | xargs)\"\n");
             q.append("for m in /data/adb/modules/*; do case \"$m\" in *[Vv]ector*|*[Ll][Ss][Pp]osed*) [ -e $m/disable ] || echo vector=1;; esac; done\n");
             q.append("oculuspreferences --getc");
             for (String[] t : TWEAKS) q.append(' ').append(t[0]);

@@ -86,7 +86,7 @@ final class DeviceInfo {
         s.append("  menu           ").append(Core.useSdcardMenu(c) ? Paths.MENU + " (" + df.format(new Date(Paths.MENU.lastModified())) + ")" : "bundled in the app").append('\n');
         s.append("\n[permissions]\n");
         s.append("  root           ").append(yn(root)).append('\n');
-        s.append("  all files      ").append(yn(Environment.isExternalStorageManager())).append('\n');
+        s.append("  all files      ").append(yn(Files.allowed(c))).append('\n');
         s.append("  install apps   ").append(yn(pm.canRequestPackageInstalls())).append("   (also gives Android/obb access, after a restart of vrfrida)\n");
         s.append("  obb write      ").append(obbWritable(game)).append('\n');
         s.append("  read logs      ").append(yn(c.checkSelfPermission(android.Manifest.permission.READ_LOGS) == PackageManager.PERMISSION_GRANTED))
