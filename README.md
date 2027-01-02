@@ -231,7 +231,7 @@ Same patch as `../nonroot/patch_apk.py`, done on the headset (`NoRoot.java`, `Ap
 - every apk of the game (base + splits) is copied raw (no recompressing, ~seconds per GB) and re-signed with
   `patchkey/` (apksig from build-tools, dexed into the app). **Keep `patchkey/`**: repatching with the same key installs
   as an update and keeps the game's data; a new key means uninstalling again.
-- added to `lib/arm64-v8a/`: `libfrida-gadget.so` (`dl/frida-gadget.so`, official 17.27.0), its config, `libvrfrida-loader.js.so`
+- added to `lib/arm64-v8a/`: `libfrida-gadget.so` (`dl/frida-gadget.so`, official 17.32.1), its config, `libvrfrida-loader.js.so`
   and `libvrfrida-agent.js.so` (bridge + this game's plugins embedded + menu, built at patch time).
 - `libmain.so` gets `libfrida-gadget.so` as a DT_NEEDED (new segment for the grown .dynamic/.dynstr, made from PT_NOTE).
 - the loader waits for libil2cpp.so + Menu Delay, then loads the first readable of: `Android/data/<pkg>/files/frida/menu.js`
@@ -240,6 +240,24 @@ Same patch as `../nonroot/patch_apk.py`, done on the headset (`NoRoot.java`, `Ap
 - first install: confirm dialog → OBB moved aside → system uninstall dialog → system install dialog → OBB back.
   Needs "Install unknown apps" allowed for vrfrida (the app opens that page).
 - games with `extractNativeLibs=false` (uncompressed libs) get a warning: Gadget may not find its config there.
+
+### Frida server (no-root)
+
+Launch options -> **Frida server (no-root)** flips the Gadget config from `script`
+mode to `listen` mode: the next time you Patch+install that game, Gadget opens
+`127.0.0.1:27042` inside the game process instead of auto-running the menu. This
+gives you a no-root frida endpoint scoped to that one game.
+
+Attach from PC:
+
+    adb forward tcp:27042 tcp:27042
+    frida -H 127.0.0.1:27042
+
+Or from any on-device frida client. It's mutually exclusive with the auto-menu
+(one Gadget config per patch), so turn the toggle off and Patch+install again to
+get the menu back. There's no `CAP_SYS_PTRACE` without root, so this can't
+attach arbitrary processes the way a rooted `frida-server` does — it's scoped
+to whichever games you've patched.
 
 ## App updates (GitHub Releases)
 Log tab -> Updates: set `owner/repo` (default from `update_repo.txt` at build time), Check for updates / Update.
@@ -285,7 +303,8 @@ runs there the first time) into `assets/vrshell_cursor.js`.
 - inject: a detached root shell (`run/<pkg>.sh`) waits for the game pid, sleeps the delay, runs
   `frida-inject -p PID -s agents/<pkg>.js -R v8`. It outlives the app (Quest pauses 2D apps when a game opens).
   **Unload menu** kills it, which unloads the script.
-- `dl/frida-inject` is the official frida 17.24.3 android-arm64 release, packed as `lib/arm64-v8a/libfrida-inject.so`.
+- `dl/frida-inject` is the official frida 17.32.1 android-arm64 release, packed as `lib/arm64-v8a/libfrida-inject.so`.
+  `build.sh` auto-downloads it alongside `frida-gadget` if missing. Override the version with `FRIDA_VERSION=17.x.y ./build.sh`; inject and gadget are always pinned to the same release so the attach handshake stays compatible.
 - signing key: `vrfrida.keystore` (keep it, or updates need an uninstall first).
 
 ## License

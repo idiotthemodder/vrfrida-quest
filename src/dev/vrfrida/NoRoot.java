@@ -219,10 +219,22 @@ final class NoRoot {
                 "})();\n";
     }
 
-    static byte[] gadgetConfig(boolean v8) {
-        return ("{\n  \"interaction\": {\"type\": \"script\", \"path\": \"libvrfrida-loader.js.so\", \"on_change\": \"ignore\"},\n" +
+    static byte[] gadgetConfig(boolean v8, boolean fridaServer, int fridaServerPort) {
+        // Two mutually-exclusive interactions, per frida-gadget docs:
+        //   script: auto-run libvrfrida-loader.js.so at Gadget load (normal menu flow)
+        //   listen: open 127.0.0.1:<port>, wait for a frida client (no-root "frida-server")
+        // on_port_conflict=fail so a second patched game in the same session doesn't
+        // silently rebind and shadow the first.
+        String interaction = fridaServer
+                ? "{\"type\": \"listen\", \"address\": \"127.0.0.1\", \"port\": " + fridaServerPort
+                        + ", \"on_port_conflict\": \"fail\", \"on_load\": \"wait\"}"
+                : "{\"type\": \"script\", \"path\": \"libvrfrida-loader.js.so\", \"on_change\": \"ignore\"}";
+        return ("{\n  \"interaction\": " + interaction + ",\n" +
                 "  \"runtime\": \"" + (v8 ? "v8" : "qjs") + "\"\n}\n").getBytes(StandardCharsets.UTF_8);
     }
+
+    /** Back-compat for any call sites that still pass only v8. */
+    static byte[] gadgetConfig(boolean v8) { return gadgetConfig(v8, false, 27042); }
 
     /** rewrite /sdcard/vrfrida/agents/<pkg>.gadget.js without repatching (used only if the game can read /sdcard) */
     void updateAgent(Core core, ApplicationInfo ai, Settings cfg) throws Exception {
@@ -267,9 +279,12 @@ final class NoRoot {
         String agent = buildAgent(core, ai, cfg);
         Map<String, byte[]> add = new LinkedHashMap<>();
         add.put(ABI_DIR + GADGET, Files.read(gadget));
-        add.put(ABI_DIR + "libfrida-gadget.config.so", gadgetConfig(cfg.v8));
+        add.put(ABI_DIR + "libfrida-gadget.config.so", gadgetConfig(cfg.v8, cfg.fridaServer, cfg.fridaServerPort));
         add.put(ABI_DIR + "libvrfrida-loader.js.so", loader(pkg, cfg.delay).getBytes(StandardCharsets.UTF_8));
         add.put(ABI_DIR + "libvrfrida-agent.js.so", agent.getBytes(StandardCharsets.UTF_8));
+        if (cfg.fridaServer) log.log("frida-server mode: Gadget will listen on 127.0.0.1:" + cfg.fridaServerPort
+                + " inside the game. Connect with: adb forward tcp:" + cfg.fridaServerPort + " tcp:" + cfg.fridaServerPort
+                + " && frida -H 127.0.0.1:" + cfg.fridaServerPort + " (the auto-menu stays off this run)");
         // which vrfrida made this patch: the games list says "repatch needed" once the app is newer
         add.put(VERSION_LIB, (appVersion(act) + "\n").getBytes(StandardCharsets.UTF_8));
 
@@ -428,7 +443,6 @@ final class NoRoot {
     /** background thread: one PackageInstaller session with every apk */
     void commit(String pkg, List<File> apks) {
         try {
-            registerReceiver();
             PackageInstaller pi = act.getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             sp.setAppPackageName(pkg);
@@ -443,6 +457,10 @@ final class NoRoot {
                         s.fsync(o);
                     }
                 }
+                // Register only once we're about to request the install callback —
+                // if session creation / openSession / openWrite throw we never arm
+                // a receiver that won't fire.
+                registerReceiver();
                 Intent i = new Intent(ACTION_RESULT).setPackage(act.getPackageName()).putExtra("pkg", pkg);
                 int fl = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
                 s.commit(PendingIntent.getBroadcast(act, id, i, fl).getIntentSender());
